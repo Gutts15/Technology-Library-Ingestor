@@ -101,6 +101,35 @@ def append_verified_claims(original: bytes, claims: list[dict]) -> bytes:
     return output
 
 
+VALIDATED_BY_KEY = "validado_por"
+VALIDATED_BY_CYCLE = "validado_por: ciclo"
+HEADER_LINE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*[ \t]*:")
+
+
+def mark_validated_by_cycle(raw: bytes, *, keep_existing: bool) -> bytes:
+    """Mark a record written by the daily cycle as not validated by André.
+
+    The flag goes in the record's top header block (the leading KEY: value
+    lines). CREATE text is model-authored, so any validado_por it carries is
+    discarded and replaced by "ciclo". UPDATE starts from the real canonical
+    bytes: an existing, non-empty value (for example "validado_por: André")
+    is kept verbatim and never overwritten. All other lines stay as they are.
+    """
+    lines = raw.decode("utf-8").split("\n")
+    end = 0
+    while end < len(lines) and HEADER_LINE.match(lines[end]):
+        end += 1
+    found = [i for i in range(end)
+             if lines[i].split(":", 1)[0].strip().casefold() == VALIDATED_BY_KEY]
+    if keep_existing and found and lines[found[0]].split(":", 1)[1].strip():
+        return raw
+    for index in reversed(found):
+        del lines[index]
+        end -= 1
+    lines.insert(end, VALIDATED_BY_CYCLE)
+    return "\n".join(lines).encode("utf-8")
+
+
 def nonwrite_decision_is_safe(decision: dict) -> None:
     if decision["acao"] not in {"HOLD", "REJECT", "UNCHANGED"}:
         raise PreflightError("unexpected_action")
@@ -242,6 +271,7 @@ def compile_transaction(root: Path, raw_lote: bytes, lot_relative: str,
             base_sha = checksum(original)
             condition = "EXACT_BASE_SHA"
         raw = append_record_links(raw, record, item["matches"], inventory)
+        raw = mark_validated_by_cycle(raw, keep_existing=action == "UPDATE")
         try:
             validate_record(target, raw)
         except ValueError:

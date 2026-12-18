@@ -120,7 +120,8 @@ class E3CommittedFixtureTests(unittest.TestCase):
         self.assertEqual(state, "COMMITTED_RELEASED")
         after = (self.root / self.case.canonical_path).read_bytes()
         self.assertIn(b"STATUS: REFERENCE", after)
-        self.assertTrue(after.startswith(prior.rstrip(b"\n")))
+        self.assertIn(b"\nvalidado_por: ciclo\n", after)
+        self.assertTrue(after.replace(b"validado_por: ciclo\n", b"", 1).startswith(prior.rstrip(b"\n")))
         self.assertEqual((self.root / "00_LIBRARY/MASTER_INDEX.md").read_bytes(), self.original_master)
         self.assertEqual(verify_settlement(self.raw_lot, self.relative, self.decisions, self.terminal_raw())["writes"], 1)
 

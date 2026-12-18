@@ -27,7 +27,7 @@ from e3_recovery_fixture import (
     FixtureRecoveryError, guard, journal_path, load_journal, persist_journal,
     prepare_fixture, read_optional, sync_write,
 )
-from e3_terminal_receipt import SettlementError, build_terminal_receipt
+from e3_terminal_receipt import RECORD_COUNT_KEYS, SettlementError, build_terminal_receipt
 from e3_transaction_preflight import compile_transaction
 
 
@@ -109,7 +109,10 @@ def terminal_sidecar(root: Path, relative_lot: str, raw_lot: bytes, raw_decision
     destination = root / LOTES / sidecar_relative
     raw = encode(terminal)
     if destination.exists():
-        if destination.read_bytes() != raw:
+        existing = destination.read_bytes()
+        # A sidecar sealed before the record counts existed is the same receipt.
+        legacy = encode({k: v for k, v in terminal.items() if k not in RECORD_COUNT_KEYS})
+        if existing not in (raw, legacy):
             raise CommitFixtureError("terminal_receipt_collision")
     else:
         sync_write(destination, raw, new_only=True)

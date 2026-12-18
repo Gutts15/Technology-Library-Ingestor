@@ -36,6 +36,7 @@ from candidate_production_coordinator import read_state, release_prewrite_abort
 from e1_lote_prepare import FILE_ROOT, LOTES
 from e1_source_extract import MAX_INPUT_BYTES
 from e3_lote_state import related_paths
+from e3_terminal_receipt import RECORD_COUNT_KEYS
 
 DROP = "99_INBOX/DROP_HERE"
 LEASE_DIR = "99_INBOX/CURATION/COORDINATOR"
@@ -355,6 +356,8 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
 
         # E3: settle every lot that has decisions but no terminal receipt.
         outcomes: dict[str, int] = {}
+        for key in RECORD_COUNT_KEYS:  # 00_LIBRARY records only; 0 when none
+            report[key] = 0
         for relative in _lots(root):
             decisions, receipt = related_paths(relative)
             if not (root / LOTES / decisions).is_file() or (root / LOTES / receipt).is_file():
@@ -365,6 +368,9 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
             outcomes[result] = outcomes.get(result, 0) + 1
             if result == "RECOVERY_REQUIRED_OWNED":
                 raise CycleError("recovery_required")
+            settled = json.loads((root / LOTES / receipt).read_bytes())
+            for key in RECORD_COUNT_KEYS:
+                report[key] += settled[key]
             for row in json.loads((root / LOTES / decisions).read_bytes())["decisoes"]:
                 key = "action_" + str(row.get("acao", "?")).lower()
                 report[key] = report.get(key, 0) + 1

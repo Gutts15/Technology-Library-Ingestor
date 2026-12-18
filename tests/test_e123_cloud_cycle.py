@@ -146,6 +146,9 @@ class CloudCycleTests(unittest.TestCase):
         self.assertEqual((r1.get("action_create"), r1.get("action_reject")), (1, 1))
         created = (self.drive.base / CREATED).read_bytes()
         self.assertIn(b"Pixel Rig Tool", created)
+        self.assertIn(b"\nvalidado_por: ciclo\n", created)
+        self.assertEqual((r1["records_created"], r1["records_updated"], r1["records_unchanged"]),
+                         (1, 0, 0))
         self.assertIn(b"technology-pixel-rig-tool.md",
                       (self.drive.base / "00_LIBRARY/MASTER_INDEX.md").read_bytes())
 
@@ -159,9 +162,14 @@ class CloudCycleTests(unittest.TestCase):
         self.assertTrue(after.startswith(created.rstrip(b"\n")))
         self.assertIn(b"bounded exports", after)
         self.assertEqual(after.splitlines()[0], created.splitlines()[0])
+        self.assertEqual(after.count(b"validado_por:"), 1)
+        self.assertEqual((r2["records_created"], r2["records_updated"], r2["records_unchanged"]),
+                         (0, 1, 1))
 
         r3 = self.run_cycle("2026-11-03")
         self.assertEqual((r3["e1_extracted"], r3["e2_decisions"], r3["e3"]), (0, 0, {}))
+        self.assertEqual((r3["records_created"], r3["records_updated"], r3["records_unchanged"]),
+                         (0, 0, 0))
         self.assertEqual(r3["drop_new"], 0)
         _, state, _ = coord.read_state(COORD)
         self.assertEqual(state["state"], "FREE")
@@ -249,6 +257,7 @@ class LastRunTests(unittest.TestCase):
         self.enterContext(patch.object(cycle, "run_cycle", side_effect=self.run_fixture))
         self.stdout = self.enterContext(redirect_stdout(io.StringIO()))
         self.failure = None
+        self.extra: dict = {}
         self.lease = self.root / cycle.LEASE_DIR / coord.DRIVE_STATE_NAME
         self.protected = {
             self.lease: b"lease bytes",
@@ -266,6 +275,7 @@ class LastRunTests(unittest.TestCase):
         if self.failure is not None:
             raise self.failure
         report["e2_decisions"] = 1
+        report.update(self.extra)
         return report
 
     def assert_protected(self):
@@ -293,6 +303,13 @@ class LastRunTests(unittest.TestCase):
             "counts": {"e1_extracted": 2, "e1_held": 1, "e2_decisions": 1},
         })
         self.assert_protected()
+
+    def test_ok_signal_carries_library_record_counts(self):
+        self.extra = {"records_created": 1, "records_updated": 2, "records_unchanged": 3}
+        self.assertEqual(cycle.main(), 0)
+        counts = json.loads(self.remote_payload())["counts"]
+        self.assertEqual((counts["records_created"], counts["records_updated"],
+                          counts["records_unchanged"]), (1, 2, 3))
 
     def test_blocked_signal_includes_available_counts(self):
         self.failure = DecisionError("model_deadline_exceeded")
