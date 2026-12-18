@@ -17,6 +17,14 @@ existing engines with no change to their decision rules:
 5. **E3**: `exercise_commit` for every lot that has decisions but no terminal receipt,
    using the Drive lease (`drive-lease:tl:99_INBOX/CURATION/COORDINATOR`).
 
+**Schedule** (`e123-daily-cycle.yml`)
+- 09:41 UTC (06:41 Brasília) is the main run. Reserves at 12:41 and 15:41 UTC
+  (PR #42) cover runs GitHub delays or that fail.
+- A scheduled run first reads `E123_LAST_RUN.json` and skips the cycle when
+  today's (UTC) run already ended `OK`. No signal, an unreadable one or a BLOCKED
+  one means: run. Manual dispatch always runs.
+- All runs share one concurrency group, so they never overlap.
+
 **Writes**
 - Every durable write made by the engines is mirrored to Drive with a byte readback.
   Immutable files are never overwritten.
@@ -43,6 +51,21 @@ existing engines with no change to their decision rules:
 - Every record E3 creates or updates gets `validado_por: ciclo` in its header
   block. A CREATE never keeps a model-written value; an UPDATE keeps an
   existing non-empty value such as `validado_por: André`.
+
+**Reanalysis of unparseable Gemini answers**
+- When an item's Gemini answer cannot be parsed (`model_response_invalid`), E2
+  writes HOLD `MODEL_UNCERTAIN` with confidence 0, as before. It also writes an
+  immutable `reanalise*.json` next to the decisions. That file lists those items
+  and is bound to the lot and decision hashes.
+- E1 puts such an item in a later lot again once that lot is settled, at most
+  twice (`REANALYSIS_LIMIT` in `e3_lote_state.py`). After that, its HOLD is final.
+- Other HOLDs (weak evidence, contract breaks, truncated answers) are never
+  reanalysed. If the `reanalise` file is lost, the items simply stay HOLD.
+
+**Changes after Marco 3**
+- PR #42: reserve schedules with the already-OK guard.
+- PR #43: Obsidian-readable links in indexes and records.
+- PR #44: record counts in receipts and `E123_LAST_RUN.json`; `validado_por: ciclo`.
 
 **Known item for Marco 4**: E1 refuses to replace an existing
 `FILE_EVIDENCE/index.json` that has entries it did not create (`foreign_evidence_index`).

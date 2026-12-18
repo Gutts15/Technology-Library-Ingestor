@@ -52,3 +52,20 @@ V1 completion requires every milestone and the Charter black-box acceptance pass
 The project remains IN_PROGRESS and real acceptance remains NOT_RUN. Beyond V1:
 500-item scale testing and the other exclusions in specification V1.2.0; no additional
 V1 milestone or silent scope expansion is introduced.
+
+## Daily cycle schedule and recent changes (operational note)
+
+This note records how the cycle runs today. It is not an acceptance result.
+
+- `e123-daily-cycle.yml` has three schedules: 09:41 UTC (06:41 Brasília), the main
+  run, plus reserves at 12:41 and 15:41 UTC. A scheduled run first reads
+  `E123_LAST_RUN.json` and skips itself when today's cycle already ended `OK`
+  (PR #42). GitHub may start a scheduled run hours late, so the reserves cover
+  delayed or failed runs.
+- PR #43: indexes and records use links that Obsidian can follow.
+- PR #44: lot receipts and `E123_LAST_RUN.json` count `records_created`,
+  `records_updated` and `records_unchanged` (00_LIBRARY only); every record E3
+  writes gets `validado_por: ciclo`, and an existing `validado_por: André` is kept.
+- An item held only because Gemini's answer could not be parsed
+  (`model_response_invalid`) is reanalysed in a later cycle, at most twice; after
+  that its HOLD is final. See `MARCO3_CLOUD_CYCLE.md`.

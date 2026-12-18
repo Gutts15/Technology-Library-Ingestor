@@ -178,6 +178,47 @@ class CloudCycleTests(unittest.TestCase):
         self.assertFalse((self.drive.base / cycle.e1_source_prepare.MARKER).exists())
         self.assertFalse((self.drive.base / cycle.e3_recovery_fixture.MARKER).exists())
 
+    def run_with(self, day: str, ask) -> dict:
+        self.runs += 1
+        mirror = self.tmp / f"mirror-{self.runs}"
+        with patch("e2_gemini_decide.ask_gemini", side_effect=ask):
+            return cycle.run_cycle(mirror, self.drive, COORD, day=day, api_key="test")
+
+    def test_unparseable_answer_is_reanalysed_next_cycle(self) -> None:
+        from e2_gemini_decide import DecisionError
+        self.drop("a-new.txt", "Pixel Rig Tool enables rigging workflows for 2D sprites.\n")
+        good, calls = fake_gemini(self.drive), []
+
+        def flaky(item, api_key, timeout=60):
+            calls.append(item["item_id"])
+            if len(calls) == 1:
+                raise DecisionError("model_response_invalid")
+            return good(item, api_key, timeout)
+
+        r1 = self.run_with("2026-11-01", flaky)
+        self.assertEqual((r1["action_hold"], r1["e3"]), (1, {"NO_WRITE_SETTLED": 1}))
+        self.assertTrue((self.drive.base / cycle.LOTES / "2026-11-01/reanalise.json").is_file())
+        r2 = self.run_with("2026-11-02", flaky)
+        self.assertEqual((r2["e1_extracted"], r2["e1_lotes_written"]), (0, 1))
+        self.assertEqual((r2.get("action_create"), r2["records_created"]), (1, 1))
+        self.assertEqual(calls[0], calls[1])  # the same item, asked again
+        self.assertIn(b"Pixel Rig Tool", (self.drive.base / CREATED).read_bytes())
+
+    def test_unparseable_answer_is_final_after_two_reanalyses(self) -> None:
+        from e2_gemini_decide import DecisionError
+
+        def broken(item, api_key, timeout=60):
+            raise DecisionError("model_response_invalid")
+
+        self.drop("a-new.txt", "Pixel Rig Tool enables rigging workflows for 2D sprites.\n")
+        for day in ("2026-11-01", "2026-11-02", "2026-11-03"):
+            r = self.run_with(day, broken)
+            self.assertEqual((r["e2_decisions"], r["action_hold"]), (1, 1))
+        r4 = self.run_with("2026-11-04", broken)
+        self.assertEqual((r4["e1_lotes_written"], r4["e2_decisions"], r4["e3"]), (0, 0, {}))
+        _, state, _ = coord.read_state(COORD)
+        self.assertEqual(state["state"], "FREE")
+
     def test_empty_day_is_a_clean_noop(self) -> None:
         r = self.run_cycle("2026-11-01")
         self.assertEqual((r["e1_extracted"], r["e2_decisions"], r["e3"], r["recovery"]),

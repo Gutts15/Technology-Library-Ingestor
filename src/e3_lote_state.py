@@ -41,6 +41,59 @@ def parse(raw: bytes, *, limit: int) -> Any:
         raise LotStateError("sidecar_json_invalid") from exc
 
 
+# An item held only because Gemini's answer could not be parsed
+# (model_response_invalid) is put in a later lot again, at most this many times.
+# After that its HOLD is final.
+REANALYSIS_CODE = "model_response_invalid"
+REANALYSIS_LIMIT = 2
+
+
+def reanalysis_path(relative_lot: str) -> str:
+    """Immutable E2 sidecar naming the items of this lot to reanalyse."""
+    match = LOT_PATH.fullmatch(relative_lot)
+    if not match:
+        raise LotStateError("lot_path_invalid")
+    day, name = match.groups()
+    return day + "/reanalise" + name[len("lote"):]
+
+
+def _held_by_invalid_answer(decision: Any) -> bool:
+    # The exact HOLD that E2 writes when it cannot use the model's answer.
+    return (isinstance(decision, dict) and decision.get("acao") == "HOLD"
+            and decision.get("motivo") == "MODEL_UNCERTAIN"
+            and decision.get("confianca") == 0 and decision.get("record_markdown") is None)
+
+
+def build_reanalysis(raw_lot: bytes, raw_decisions: bytes, item_ids: list[str]) -> dict:
+    lote = parse(raw_lot, limit=200 * 1024)
+    decisions = parse(raw_decisions, limit=400 * 1024)
+    if not isinstance(lote, dict) or not isinstance(decisions, dict):
+        raise LotStateError("document_not_object")
+    held = {d.get("item_id") for d in decisions.get("decisoes") or []
+            if _held_by_invalid_answer(d)}
+    ids = sorted(set(item_ids))
+    if not ids or len(ids) != len(item_ids) or any(i not in held for i in ids):
+        raise LotStateError("reanalysis_items_invalid")
+    return {"schema_version": 1, "lote_id": lote.get("lote_id"),
+            "lote_sha256": sha(raw_lot), "decisoes_sha256": sha(raw_decisions),
+            "code": REANALYSIS_CODE, "item_ids": ids}
+
+
+def reanalysis_items(raw_lot: bytes, raw_decisions: bytes, raw_sidecar: bytes) -> set[str]:
+    """Item IDs a valid sidecar marks for reanalysis (bound to lot and decisions)."""
+    sidecar = parse(raw_sidecar, limit=16 * 1024)
+    if (not isinstance(sidecar, dict)
+            or set(sidecar) != {"schema_version", "lote_id", "lote_sha256",
+                                "decisoes_sha256", "code", "item_ids"}
+            or not isinstance(sidecar["item_ids"], list)
+            or any(not isinstance(i, str) or not HEX20.fullmatch(i) for i in sidecar["item_ids"])):
+        raise LotStateError("reanalysis_sidecar_invalid")
+    expected = build_reanalysis(raw_lot, raw_decisions, sidecar["item_ids"])
+    if sidecar != expected:
+        raise LotStateError("reanalysis_sidecar_unbound")
+    return set(sidecar["item_ids"])
+
+
 def related_paths(relative_lot: str) -> tuple[str, str]:
     match = LOT_PATH.fullmatch(relative_lot)
     if not match:

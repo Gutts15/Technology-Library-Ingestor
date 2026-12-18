@@ -178,6 +178,8 @@ class TestE2(unittest.TestCase):
         import json
         out = json.loads((self.root / LOTES / "2026-10-27/decisoes.json").read_bytes())
         self.assertEqual((out["decisoes"][0]["acao"], out["decisoes"][0]["motivo"]), ("HOLD", "MODEL_UNCERTAIN"))
+        # A parseable answer that breaks the contract is not reanalysed.
+        self.assertFalse((self.root / LOTES / "2026-10-27/reanalise.json").exists())
 
     def test_transport_failure_still_aborts(self):
         self.fixture()
@@ -197,6 +199,25 @@ class TestE2(unittest.TestCase):
         self.fixture()
         with patch.object(e2, "ask_gemini", side_effect=e2.DecisionError("model_response_invalid")):
             self.assertEqual(e2.decide(self.store, api_key="k", apply=True), (1, 1))
+        import json
+        from e3_lote_state import reanalysis_items
+        lote_raw = (self.root / LOTES / "2026-10-27/lote.json").read_bytes()
+        decisions_raw = (self.root / LOTES / "2026-10-27/decisoes.json").read_bytes()
+        sidecar_raw = (self.root / LOTES / "2026-10-27/reanalise.json").read_bytes()
+        iid = json.loads(lote_raw)["itens"][0]["item_id"]
+        self.assertEqual(reanalysis_items(lote_raw, decisions_raw, sidecar_raw), {iid})
+        self.assertEqual(json.loads(sidecar_raw)["code"], "model_response_invalid")
+
+    def test_only_unparseable_answers_are_marked_for_reanalysis(self):
+        from unittest.mock import patch
+        for code in ("model_response_truncated", "model_response_oversize"):
+            with self.subTest(code=code):
+                for name in ("lote.json", "decisoes.json"):
+                    (self.root / LOTES / "2026-10-27" / name).unlink(missing_ok=True)
+                self.fixture()
+                with patch.object(e2, "ask_gemini", side_effect=e2.DecisionError(code)):
+                    self.assertEqual(e2.decide(self.store, api_key="k", apply=True), (1, 1))
+                self.assertFalse((self.root / LOTES / "2026-10-27/reanalise.json").exists())
 
 
 class ModelHttpTests(unittest.TestCase):
