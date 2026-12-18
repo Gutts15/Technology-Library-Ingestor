@@ -427,33 +427,46 @@ def checked_or_hold(item: dict, reply: Any) -> dict:
         return hold_decision(item)
 
 
-# Free tier is rate limited per minute: space calls and retry a 429 once.
+# Space calls and retry transient failures once.
 MIN_CALL_GAP_SECONDS = 7.0
 QUOTA_RETRY_WAIT_SECONDS = 35.0
+SLOW_RETRY_WAIT_SECONDS = 20.0
+CALL_TIMEOUT_SECONDS = 60.0
+WAIT_MARGIN_SECONDS = 5.0
 _last_call = [0.0]
 
 
 def paced_ask(item: dict, api_key: str, deadline: float) -> dict:
+    retry_wait = 0.0
+    slow_error = None
     for attempt in (0, 1):
-        wait = _last_call[0] + MIN_CALL_GAP_SECONDS - time.monotonic()
-        if attempt:
-            wait = max(wait, QUOTA_RETRY_WAIT_SECONDS)
+        now = time.monotonic()
+        wait = max(_last_call[0] + MIN_CALL_GAP_SECONDS - now, retry_wait)
+        if slow_error is not None and now + wait + CALL_TIMEOUT_SECONDS >= deadline - WAIT_MARGIN_SECONDS:
+            raise slow_error
         if wait > 0:
-            if time.monotonic() + wait >= deadline - 5:
+            if now + wait >= deadline - WAIT_MARGIN_SECONDS:
                 raise DecisionError("model_cycle_budget_exceeded")
             time.sleep(wait)
         remaining = deadline - time.monotonic()
+        if slow_error is not None and remaining <= CALL_TIMEOUT_SECONDS + WAIT_MARGIN_SECONDS:
+            raise slow_error
         if remaining <= 0:
             raise DecisionError("model_cycle_budget_exceeded")
         _last_call[0] = time.monotonic()
         try:
-            return ask_gemini(item, api_key, timeout=min(60, remaining))
+            return ask_gemini(item, api_key, timeout=min(CALL_TIMEOUT_SECONDS, remaining))
         except DecisionError as exc:
             # One retry for a 429 or a slow answer; transient on free tier.
-            if str(exc) not in {"model_quota_blocked", "model_deadline_exceeded",
-                                "model_network_failed"} or attempt:
+            if attempt:
                 raise
-    raise DecisionError("model_quota_blocked")
+            if str(exc) == "model_quota_blocked":
+                retry_wait = QUOTA_RETRY_WAIT_SECONDS
+            elif str(exc) in {"model_deadline_exceeded", "model_network_failed"}:
+                retry_wait = SLOW_RETRY_WAIT_SECONDS
+                slow_error = exc
+            else:
+                raise
 
 
 def decide(store: DecisionStore, *, responses: Any | None = None,

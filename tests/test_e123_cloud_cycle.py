@@ -7,11 +7,14 @@ the real engines, across separate cycles with fresh mirrors (as on runners).
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import candidate_production_coordinator as coord  # noqa: E402
 import e123_cloud_cycle as cycle  # noqa: E402
-from e2_gemini_decide import expected_record_id  # noqa: E402
+from e2_gemini_decide import DecisionError, expected_record_id  # noqa: E402
 from library_index_build import planned_indexes, validate_record  # noqa: E402
 
 COORD = "drive-lease:tl:" + cycle.LEASE_DIR
@@ -231,6 +234,129 @@ class CloudCycleTests(unittest.TestCase):
         self.assertEqual(len(index["items"]), 1)  # old package superseded, not duplicated
         r3 = self.run_cycle("2026-11-03")
         self.assertEqual((r3["drop_new"], r3["e1_extracted"]), (0, 0))
+
+
+class LastRunTests(unittest.TestCase):
+    signal_path = "99_INBOX/CURATION/COORDINATOR/E123_LAST_RUN.json"
+
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(temp) / "tl-cycle-mirror"
+        self.signal = self.root / cycle.LAST_RUN
+        self.env = {"RUNNER_TEMP": temp}
+        self.enterContext(patch.object(cycle.os, "environ", self.env))
+        self.remote = self.enterContext(patch.object(cycle, "RcloneRemote"))
+        self.enterContext(patch.object(cycle, "run_cycle", side_effect=self.run_fixture))
+        self.stdout = self.enterContext(redirect_stdout(io.StringIO()))
+        self.failure = None
+        self.lease = self.root / cycle.LEASE_DIR / coord.DRIVE_STATE_NAME
+        self.protected = {
+            self.lease: b"lease bytes",
+            self.root / PRIOR: b"canonical bytes",
+        }
+
+    def run_fixture(self, root, remote, coordinator, *, api_key, report):
+        self.assertEqual(root, self.root)
+        self.assertIs(remote, self.remote.return_value)
+        for path, raw in self.protected.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+        report.update(e1_extracted=2, e1_held=1, recovery="private-name.txt",
+                      e2_hold_codes={"private content": 1})
+        if self.failure is not None:
+            raise self.failure
+        report["e2_decisions"] = 1
+        return report
+
+    def assert_protected(self):
+        for path, raw in self.protected.items():
+            self.assertEqual(path.read_bytes(), raw)
+
+    def remote_payload(self):
+        self.remote.assert_called_once()
+        write = self.remote.return_value.write
+        write.assert_called_once()
+        path, raw = write.call_args.args
+        self.assertEqual(path, self.signal_path)
+        return raw
+
+    def test_ok_signal(self):
+        self.env["GITHUB_RUN_ID"] = "123456"
+        self.assertEqual(cycle.main(), 0)
+        raw = self.remote_payload()
+        self.assertEqual(self.signal.read_bytes(), raw)
+        payload = json.loads(raw)
+        timestamp = datetime.fromisoformat(payload.pop("finished_at_utc"))
+        self.assertEqual(timestamp.utcoffset(), timedelta(0))
+        self.assertEqual(payload, {
+            "github_run_id": "123456", "status": "OK", "code": None,
+            "counts": {"e1_extracted": 2, "e1_held": 1, "e2_decisions": 1},
+        })
+        self.assert_protected()
+
+    def test_blocked_signal_includes_available_counts(self):
+        self.failure = DecisionError("model_deadline_exceeded")
+        self.assertEqual(cycle.main(), 2)
+        raw = self.remote_payload()
+        self.assertEqual(self.signal.read_bytes(), raw)
+        payload = json.loads(raw)
+        timestamp = datetime.fromisoformat(payload.pop("finished_at_utc"))
+        self.assertEqual(timestamp.utcoffset(), timedelta(0))
+        self.assertEqual(payload, {
+            "github_run_id": None, "status": "BLOCKED", "code": "model_deadline_exceeded",
+            "counts": {"e1_extracted": 2, "e1_held": 1},
+        })
+        self.assert_protected()
+
+    def test_uncertain_does_not_write_signal(self):
+        self.failure = cycle.UncertainRemote()
+        self.assertEqual(cycle.main(), cycle.EXIT_UNCERTAIN)
+        self.assertFalse(self.signal.exists())
+        self.remote.return_value.write.assert_not_called()
+        self.assert_protected()
+
+    def test_remote_failure_preserves_status_and_exit(self):
+        write = self.remote.return_value.write
+        for failure, status, exit_code in (
+            (None, "OK", 0),
+            (cycle.CycleError("recovery_required"), "BLOCKED", 2),
+        ):
+            for write_error in (None, OSError("private path"), cycle.UncertainRemote()):
+                with self.subTest(status=status, write_error=write_error), \
+                     tempfile.TemporaryDirectory() as temp:
+                    self.env["RUNNER_TEMP"] = temp
+                    self.remote.reset_mock()
+                    write.return_value = False
+                    write.side_effect = write_error
+                    self.stdout.truncate(0)
+                    self.stdout.seek(0)
+                    with patch.object(cycle, "run_cycle", side_effect=failure, return_value={}):
+                        self.assertEqual(cycle.main(), exit_code)
+                    self.assertIn(f"status={status}", self.stdout.getvalue())
+                    self.assertEqual(json.loads(self.remote_payload())["status"], status)
+
+    def test_existing_mirror_gets_only_remote_signal(self):
+        self.root.mkdir()
+        self.assertEqual(cycle.main(), 2)
+        self.assertEqual(list(self.root.iterdir()), [])
+        payload = json.loads(self.remote_payload())
+        self.assertEqual((payload["status"], payload["code"]), ("BLOCKED", "mirror_dir_not_empty"))
+
+    def test_remote_constructor_failure_keeps_blocked_exit(self):
+        self.remote.side_effect = OSError("private path")
+        self.assertEqual(cycle.main(), 2)
+        self.assertIn("status=BLOCKED code=OSError", self.stdout.getvalue())
+        self.remote.return_value.write.assert_not_called()
+
+    def test_replace_failure_preserves_exit_and_cleans_temp(self):
+        self.failure = cycle.CycleError("recovery_required")
+        with patch.object(cycle.os, "replace", side_effect=OSError("private path")):
+            self.assertEqual(cycle.main(), 2)
+        self.assertIn("status=BLOCKED code=recovery_required", self.stdout.getvalue())
+        self.assertFalse(self.signal.exists())
+        self.assertEqual(list(self.signal.parent.iterdir()), [self.lease])
+        self.remote_payload()
+        self.assert_protected()
 
 
 if __name__ == "__main__":
