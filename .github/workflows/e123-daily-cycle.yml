@@ -3,6 +3,8 @@ name: Technology Library daily cycle (E1-E2-E3)
 on:
   schedule:
     - cron: '41 9 * * *' # 06:41 America/Sao_Paulo
+    - cron: '41 12 * * *' # reserve: skipped if today's cycle already ended OK
+    - cron: '41 15 * * *' # reserve: skipped if today's cycle already ended OK
   workflow_dispatch:
 
 permissions:
@@ -59,7 +61,30 @@ jobs:
           printf '%s' "$TL_RCLONE_CONFIG" > "$RUNNER_TEMP/tl-rclone.conf"
           echo "RCLONE_CONFIG=$RUNNER_TEMP/tl-rclone.conf" >> "$GITHUB_ENV"
 
+      - name: Skip a scheduled run if today's cycle already ended OK
+        id: guard
+        if: github.event_name == 'schedule'
+        run: |
+          set -uo pipefail
+          # The concurrency group runs these one at a time, so a run that was
+          # in progress has written its last-run signal before this one starts.
+          # No signal, an unreadable one or a BLOCKED one means: run the cycle.
+          raw="$(rclone cat tl:99_INBOX/CURATION/COORDINATOR/E123_LAST_RUN.json --log-level ERROR 2>/dev/null || true)"
+          skip="$(printf '%s' "$raw" | python3 -c '
+          import datetime, json, sys
+          try:
+              d = json.load(sys.stdin)
+              today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+              ok = d.get("status") == "OK" and str(d.get("finished_at_utc", "")).startswith(today)
+          except Exception:
+              ok = False
+          print("true" if ok else "false")
+          ')"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          if [ "$skip" = "true" ]; then echo "e123_cycle status=SKIPPED reason=already_ok_today"; fi
+
       - name: One cycle over the real library
+        if: steps.guard.outputs.skip != 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
