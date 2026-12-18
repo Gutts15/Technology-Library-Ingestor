@@ -256,12 +256,15 @@ def _ask_gemini_http(item: dict, api_key: str) -> dict:
     try:
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=60) as response:
             if response.status != 200:
-                raise DecisionError("model_http_blocked")
+                raise DecisionError(f"model_http_blocked_{response.status}")
             raw = response.read(MAX_MODEL_RESPONSE + 1)
     except urllib.error.HTTPError as exc:
         code = {402: "model_payment_blocked", 429: "model_quota_blocked",
                 401: "model_access_blocked", 403: "model_access_blocked",
-                404: "model_unavailable"}.get(exc.code, "model_http_blocked")
+                404: "model_unavailable",
+                500: "model_server_failed", 502: "model_server_failed",
+                503: "model_server_failed", 504: "model_server_failed",
+                }.get(exc.code, f"model_http_blocked_{exc.code}")
         exc.close()
         raise DecisionError(code) from None
     except (urllib.error.URLError, TimeoutError, OSError):
@@ -313,12 +316,14 @@ def ask_gemini(item: dict, api_key: str, *, timeout: float = 60) -> dict:
     except DecisionError:
         raise DecisionError("model_worker_failed") from None
     if result.returncode:
-        allowed = {"model_http_blocked", "model_payment_blocked", "model_quota_blocked",
+        allowed = {"model_server_failed", "model_payment_blocked", "model_quota_blocked",
                    "model_access_blocked", "model_unavailable", "model_network_failed",
                    "model_response_oversize", "model_response_invalid", "model_prompt_oversize",
                    "model_response_truncated"}
         code = payload.get("error") if isinstance(payload, dict) else None
-        raise DecisionError(code if isinstance(code, str) and code in allowed else "model_worker_failed")
+        if isinstance(code, str) and (code in allowed or re.fullmatch(r"model_http_blocked_[0-9]{3}", code)):
+            raise DecisionError(code)
+        raise DecisionError("model_worker_failed")
     if not isinstance(payload, dict):
         raise DecisionError("model_response_invalid")
     return payload
@@ -457,12 +462,12 @@ def paced_ask(item: dict, api_key: str, deadline: float) -> dict:
         try:
             return ask_gemini(item, api_key, timeout=min(CALL_TIMEOUT_SECONDS, remaining))
         except DecisionError as exc:
-            # One retry for a 429 or a slow answer; transient on free tier.
+            # Retry quota and transient transport failures once.
             if attempt:
                 raise
             if str(exc) == "model_quota_blocked":
                 retry_wait = QUOTA_RETRY_WAIT_SECONDS
-            elif str(exc) in {"model_deadline_exceeded", "model_network_failed"}:
+            elif str(exc) in {"model_deadline_exceeded", "model_network_failed", "model_server_failed"}:
                 retry_wait = SLOW_RETRY_WAIT_SECONDS
                 slow_error = exc
             else:
