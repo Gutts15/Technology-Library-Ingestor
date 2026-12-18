@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 import sys
 
@@ -177,18 +178,83 @@ class TestE2(unittest.TestCase):
         self.assertEqual((out["decisoes"][0]["acao"], out["decisoes"][0]["motivo"]), ("HOLD", "MODEL_UNCERTAIN"))
 
     def test_transport_failure_still_aborts(self):
-        from unittest.mock import patch
         self.fixture()
-        with patch.object(e2, "ask_gemini", side_effect=e2.DecisionError("model_http_429")):
-            with self.assertRaises(e2.DecisionError):
-                e2.decide(self.store, api_key="k", apply=True)
-        self.assertFalse((self.root / LOTES / "2026-10-27/decisoes.json").exists())
+        for code in ("model_quota_blocked", "model_deadline_exceeded", "model_network_failed"):
+            with self.subTest(code=code), \
+                 patch.object(e2.time, "monotonic", return_value=100.0), \
+                 patch.object(e2, "_last_call", [0.0]), \
+                 patch.object(e2, "ask_gemini", side_effect=e2.DecisionError(code)):
+                expected = "model_cycle_budget_exceeded" if code == "model_quota_blocked" else code
+                with self.assertRaisesRegex(e2.DecisionError, "^" + expected + "$"):
+                    e2.decide(self.store, api_key="k", apply=True, max_seconds=10)
+                self.assertFalse((self.root / LOTES / "2026-10-27/decisoes.json").exists())
 
     def test_unparseable_model_answer_holds_item(self):
         from unittest.mock import patch
         self.fixture()
         with patch.object(e2, "ask_gemini", side_effect=e2.DecisionError("model_response_invalid")):
             self.assertEqual(e2.decide(self.store, api_key="k", apply=True), (1, 1))
+
+
+class PacedAskTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 100.0
+        self.sleep = self.enterContext(patch.object(e2.time, "sleep", side_effect=self.advance))
+        self.enterContext(patch.object(e2.time, "monotonic", side_effect=lambda: self.now))
+        self.enterContext(patch.object(e2, "_last_call", [0.0]))
+        self.ask = self.enterContext(patch.object(e2, "ask_gemini"))
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def test_retry_succeeds_once_after_expected_wait(self):
+        for code, delay in (("model_deadline_exceeded", 20.0),
+                            ("model_network_failed", 20.0),
+                            ("model_quota_blocked", 35.0)):
+            with self.subTest(code=code):
+                e2._last_call[0] = 0.0
+                self.ask.reset_mock()
+                self.sleep.reset_mock()
+                answer = {"decisoes": []}
+                self.ask.side_effect = [e2.DecisionError(code), answer]
+                self.assertIs(e2.paced_ask({}, "test", self.now + 120), answer)
+                self.sleep.assert_called_once_with(delay)
+                self.assertEqual(self.ask.call_count, 2)
+                self.assertEqual(self.ask.call_args.kwargs["timeout"], 60)
+
+    def test_second_failure_propagates_without_third_attempt(self):
+        for code in ("model_deadline_exceeded", "model_network_failed"):
+            with self.subTest(code=code):
+                e2._last_call[0] = 0.0
+                self.ask.reset_mock()
+                self.sleep.reset_mock()
+                second = e2.DecisionError(code)
+                self.ask.side_effect = [e2.DecisionError(code), second, {}]
+                with self.assertRaises(e2.DecisionError) as caught:
+                    e2.paced_ask({}, "test", self.now + 120)
+                self.assertIs(caught.exception, second)
+                self.assertEqual(self.ask.call_count, 2)
+                self.sleep.assert_called_once_with(20.0)
+
+    def test_insufficient_budget_preserves_original_error(self):
+        for code in ("model_deadline_exceeded", "model_network_failed"):
+            with self.subTest(code=code):
+                e2._last_call[0] = 0.0
+                self.ask.reset_mock()
+                original = e2.DecisionError(code)
+                self.ask.side_effect = original
+                with self.assertRaises(e2.DecisionError) as caught:
+                    e2.paced_ask({}, "test", self.now + 85)
+                self.assertIs(caught.exception, original)
+                self.ask.assert_called_once()
+                self.sleep.assert_not_called()
+
+    def test_other_errors_do_not_retry(self):
+        self.ask.side_effect = e2.DecisionError("model_worker_failed")
+        with self.assertRaisesRegex(e2.DecisionError, "^model_worker_failed$"):
+            e2.paced_ask({}, "test", self.now + 120)
+        self.ask.assert_called_once()
+        self.sleep.assert_not_called()
 
 
 if __name__ == "__main__":

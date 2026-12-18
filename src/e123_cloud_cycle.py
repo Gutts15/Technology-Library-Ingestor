@@ -39,6 +39,7 @@ from e3_lote_state import related_paths
 
 DROP = "99_INBOX/DROP_HERE"
 LEASE_DIR = "99_INBOX/CURATION/COORDINATOR"
+LAST_RUN = LEASE_DIR + "/E123_LAST_RUN.json"
 MIRROR_FILTER = [
     "+ /00_LIBRARY/**",
     "+ /" + LOTES + "/**",
@@ -312,7 +313,7 @@ def extract_each(root: Path, paths: list[Path], day: str) -> dict[str, int]:
 
 def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = None,
               api_key: str | None = None, responses: Any = None,
-              pull: bool = True) -> dict[str, Any]:
+              pull: bool = True, report: dict[str, Any] | None = None) -> dict[str, Any]:
     """One E1->E2->E3 cycle. `root` must be an empty dir outside any git checkout."""
     from e2_gemini_decide import DecisionStore, decide
 
@@ -324,7 +325,8 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
     if pull:
         remote.pull(root)
     _write_markers(root)
-    report: dict[str, Any] = {}
+    if report is None:
+        report = {}
     shipper = Shipper(root, remote)
     with shipper.install():
         report["recovery"] = recover_first(root, coordinator)
@@ -371,31 +373,81 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
     return report
 
 
+def _write_last_run(root: Path | None, remote: RcloneRemote | None, status: str,
+                    code: str | None, report: dict[str, Any]) -> None:
+    try:
+        payload = {
+            "finished_at_utc": datetime.now(timezone.utc).isoformat(),
+            "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+            "status": status,
+            "code": code,
+            "counts": {key: value for key, value in report.items() if type(value) is int},
+        }
+        raw = (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8")
+    except Exception:
+        return
+    if remote is not None:
+        try:
+            remote.write(LAST_RUN, raw)
+        except (Exception, UncertainRemote):
+            pass  # This signal is best-effort and never affects the cycle.
+    if root is None:
+        return
+    try:
+        target = root / LAST_RUN
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".e123-last-run-", dir=target.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            os.replace(temporary, target)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    except Exception:
+        pass  # This signal is best-effort and never affects the cycle.
+
+
 def main() -> int:
     base = os.environ.get("TL_CYCLE_BASE", "tl:")
     coordinator = "drive-lease:" + base + LEASE_DIR
     work = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "tl-cycle-mirror"
+    report: dict[str, Any] = {}
+    remote = None
+    remote_error = None
+    local_root = None
     try:
-        if work.exists():
-            raise CycleError("mirror_dir_not_empty")
-        report = run_cycle(work, RcloneRemote(base), coordinator,
-                           api_key=os.environ.get("GEMINI_API_KEY") or None)
+        remote = RcloneRemote(base)
+    except (Exception, UncertainRemote) as exc:
+        remote_error = exc
+    try:
+        try:
+            work.mkdir(parents=True)
+        except FileExistsError:
+            raise CycleError("mirror_dir_not_empty") from None
+        local_root = work
+        if remote_error is not None:
+            raise remote_error
+        report = run_cycle(work, remote, coordinator,
+                           api_key=os.environ.get("GEMINI_API_KEY") or None, report=report)
     except UncertainRemote:
         print("e123_cycle status=UNCERTAIN_STOPPED canonical_retry=0")
         return EXIT_UNCERTAIN
     except CycleError as exc:
-        print("e123_cycle status=BLOCKED code=" + str(exc))
-        return 2
+        code = str(exc)
     except Exception as exc:  # never print private content
         # Engine exceptions carry fixed codes; anything else only its class.
         coded = type(exc).__name__ in {"SourcePreparationError", "DecisionError",
                                        "CommitFixtureError", "PreparationError",
                                        "FixtureRecoveryError", "CoordinatorFixtureError"}
-        print("e123_cycle status=BLOCKED code=" + (str(exc) if coded else type(exc).__name__))
-        return 2
-    print("e123_cycle status=OK " + " ".join(
-        f"{k}={json.dumps(v, sort_keys=True, separators=(',', ':'))}" for k, v in sorted(report.items())))
-    return 0
+        code = str(exc) if coded else type(exc).__name__
+    else:
+        _write_last_run(local_root, remote, "OK", None, report)
+        print("e123_cycle status=OK " + " ".join(
+            f"{k}={json.dumps(v, sort_keys=True, separators=(',', ':'))}" for k, v in sorted(report.items())))
+        return 0
+    _write_last_run(local_root, remote, "BLOCKED", code, report)
+    print("e123_cycle status=BLOCKED code=" + code)
+    return 2
 
 
 if __name__ == "__main__":
