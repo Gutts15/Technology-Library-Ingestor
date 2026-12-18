@@ -76,6 +76,8 @@ class TerminalReceiptTests(unittest.TestCase):
         self.assertEqual(result["resultados"][0]["acao"], "HOLD")
         self.assertEqual(result["index_verification"], "UNCHANGED")
         self.assertFalse(result["canonical_write_performed_by_receipt_planner"])
+        self.assertEqual((result["records_created"], result["records_updated"],
+                          result["records_unchanged"]), (0, 0, 0))
 
     def test_valid_committed_create_records_hashes(self):
         raw, journal, receipt, target = self.committed_create()
@@ -86,6 +88,8 @@ class TerminalReceiptTests(unittest.TestCase):
         self.assertEqual(result["resultados"][0]["after_sha256"],
                          hashlib.sha256((self.root / target).read_bytes()).hexdigest())
         self.assertEqual(result["status_storage"], "IMMUTABLE_SIDECAR")
+        self.assertEqual((result["records_created"], result["records_updated"],
+                          result["records_unchanged"]), (1, 0, 0))
 
     def test_lote_digest_tampering_rejected(self):
         raw = self.fixture.decision_bytes(self.fixture.decision())

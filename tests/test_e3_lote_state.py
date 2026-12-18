@@ -119,7 +119,9 @@ class LotSidecarStateTests(unittest.TestCase):
         receipt.update(decisoes_sha256=hashlib.sha256(raw).hexdigest(),
                        index_verification="VERIFIED", master_before_sha256="b" * 64,
                        master_after_sha256="c" * 64, transaction_id="d" * 20,
-                       commit_receipt_sha256="e" * 64)
+                       commit_receipt_sha256="e" * 64,
+                       records_created=int(action == "CREATE"),
+                       records_updated=int(action == "UPDATE"))
         receipt["resultados"][0].update(
             acao=action, record_id=choice["target_record_id"] if action == "UPDATE"
             else expected_record_id(choice["item_id"]),
@@ -132,6 +134,23 @@ class LotSidecarStateTests(unittest.TestCase):
             with self.subTest(action=action):
                 raw, receipt = self.write_settlement(action)
                 self.assertTrue(verify_settlement(self.raw, self.relative, raw, encode(receipt))["settled"])
+
+    def test_record_counts_must_match_decisions(self):
+        raw, receipt = self.write_settlement("CREATE")
+        self.assertEqual((receipt["records_created"], receipt["records_updated"],
+                          receipt["records_unchanged"]), (1, 0, 0))
+        receipt["records_created"] = 2
+        with self.assertRaisesRegex(LotStateError, "record_counts_invalid"):
+            verify_settlement(self.raw, self.relative, raw, encode(receipt))
+        del receipt["records_created"]
+        with self.assertRaisesRegex(LotStateError, "record_counts_invalid"):
+            verify_settlement(self.raw, self.relative, raw, encode(receipt))
+
+    def test_receipt_sealed_before_record_counts_still_settles(self):
+        raw, receipt = self.write_settlement("UPDATE")
+        for key in ("records_created", "records_updated", "records_unchanged"):
+            del receipt[key]
+        self.assertTrue(verify_settlement(self.raw, self.relative, raw, encode(receipt))["settled"])
 
     def test_wrong_write_record_identity_rejected(self):
         for action in ("CREATE", "UPDATE"):

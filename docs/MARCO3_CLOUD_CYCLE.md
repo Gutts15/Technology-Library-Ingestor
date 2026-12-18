@@ -35,6 +35,15 @@ existing engines with no change to their decision rules:
 - CREATE, REJECT, UPDATE (same RECORD_ID, old text preserved), UNCHANGED.
 - Empty day, an uncertain write, recovery of the pre-write lease, a started-but-uncommitted stop.
 
+**Library record counts and validation flag**
+- Each lot receipt (`recibo*.json`) and `E123_LAST_RUN.json` carry
+  `records_created`, `records_updated` and `records_unchanged`: 00_LIBRARY
+  records only (HOLD and REJECT are not counted). Receipts sealed before this
+  change have no counts and still settle.
+- Every record E3 creates or updates gets `validado_por: ciclo` in its header
+  block. A CREATE never keeps a model-written value; an UPDATE keeps an
+  existing non-empty value such as `validado_por: André`.
+
 **Known item for Marco 4**: E1 refuses to replace an existing
 `FILE_EVIDENCE/index.json` that has entries it did not create (`foreign_evidence_index`).
 Before activation, check the real Drive state of that folder.

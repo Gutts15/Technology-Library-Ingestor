@@ -138,5 +138,16 @@ def verify_settlement(
           or receipt.get("transaction_id") is not None
           or receipt.get("commit_receipt_sha256") is not None):
         raise LotStateError("nonwrite_proof_invalid")
+    # Receipts written before the record counts existed carry none of them.
+    count_keys = ("records_created", "records_updated", "records_unchanged")
+    present = [k for k in count_keys if k in receipt]
+    if present:
+        expected = {"records_created": "CREATE", "records_updated": "UPDATE",
+                    "records_unchanged": "UNCHANGED"}
+        if len(present) != len(count_keys) or any(
+                type(receipt[k]) is not int
+                or receipt[k] != sum(1 for a in actions.values() if a == expected[k])
+                for k in count_keys):
+            raise LotStateError("record_counts_invalid")
     return {"lote_id": lote["lote_id"], "settled": True, "writes": changed,
             "decisions_path": decisions_path, "receipt_path": receipt_path}

@@ -25,6 +25,20 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+RECORD_COUNT_KEYS = ("records_created", "records_updated", "records_unchanged")
+
+
+def record_counts(decisions: list[dict]) -> dict[str, int]:
+    """00_LIBRARY records this lot created, updated or left unchanged.
+
+    HOLD and REJECT touch no canonical record, so they are not counted.
+    """
+    actions = [d.get("acao") for d in decisions if isinstance(d, dict)]
+    return {"records_created": actions.count("CREATE"),
+            "records_updated": actions.count("UPDATE"),
+            "records_unchanged": actions.count("UNCHANGED")}
+
+
 def build_terminal_receipt(
     raw_lote: bytes,
     lot_relative: str,
@@ -153,6 +167,7 @@ def build_terminal_receipt(
                            after_sha256=after)
         outcomes.append(outcome)
 
+    counts = record_counts(decisions)
     result = {"schema_version": 1, "lote_id": lote["lote_id"],
               "lote_sha256": sha(raw_lote), "decisoes_sha256": sha(raw_decisions),
               "estado": "APLICADO", "status_storage": "IMMUTABLE_SIDECAR",
@@ -161,7 +176,8 @@ def build_terminal_receipt(
               "master_after_sha256": master_after,
               "transaction_id": terminal_transaction_id,
               "commit_receipt_sha256": terminal_commit_receipt_sha,
-              "canonical_write_performed_by_receipt_planner": False}
+              "canonical_write_performed_by_receipt_planner": False,
+              **counts}
     if len(encode(result)) > 120 * 1024:
         raise SettlementError("terminal_receipt_too_large")
     return result
