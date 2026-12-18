@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from pathlib import Path
 import sys
 
@@ -179,7 +181,8 @@ class TestE2(unittest.TestCase):
 
     def test_transport_failure_still_aborts(self):
         self.fixture()
-        for code in ("model_quota_blocked", "model_deadline_exceeded", "model_network_failed"):
+        for code in ("model_quota_blocked", "model_deadline_exceeded", "model_network_failed",
+                     "model_server_failed"):
             with self.subTest(code=code), \
                  patch.object(e2.time, "monotonic", return_value=100.0), \
                  patch.object(e2, "_last_call", [0.0]), \
@@ -196,6 +199,43 @@ class TestE2(unittest.TestCase):
             self.assertEqual(e2.decide(self.store, api_key="k", apply=True), (1, 1))
 
 
+class ModelHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.item = {"item_id": "test", "evidence_compact": {}, "matches": [], "kind": "text"}
+        self.opener = self.enterContext(patch.object(e2.urllib.request, "build_opener")).return_value
+
+    def test_http_errors_expose_only_safe_codes(self):
+        for status in (400, 500, 502, 503, 504, 505):
+            with self.subTest(status=status), io.BytesIO(b"private body") as body:
+                self.opener.open.side_effect = HTTPError(
+                    "https://example.invalid/private", status, "private message", {}, body)
+                expected = ("model_server_failed" if status in (500, 502, 503, 504)
+                            else f"model_http_blocked_{status}")
+                with self.assertRaises(e2.DecisionError) as caught:
+                    e2._ask_gemini_http(self.item, "test")
+                self.assertEqual(str(caught.exception), expected)
+                self.assertTrue(body.closed)
+
+    def test_non_200_response_exposes_only_status(self):
+        response = self.opener.open.return_value.__enter__.return_value
+        response.status = 201
+        with self.assertRaisesRegex(e2.DecisionError, "^model_http_blocked_201$"):
+            e2._ask_gemini_http(self.item, "test")
+        response.read.assert_not_called()
+
+    def test_worker_error_codes_are_filtered(self):
+        for code, expected in (("model_server_failed", "model_server_failed"),
+                               ("model_http_blocked_400", "model_http_blocked_400"),
+                               ("model_http_blocked_abc", "model_worker_failed"),
+                               ("model_http_blocked_400\n", "model_worker_failed"),
+                               ("free text", "model_worker_failed")):
+            result = e2.subprocess.CompletedProcess([], 2, stdout=encode({"error": code}))
+            with self.subTest(code=code), patch.object(e2.subprocess, "run", return_value=result):
+                with self.assertRaises(e2.DecisionError) as caught:
+                    e2.ask_gemini(self.item, "test")
+                self.assertEqual(str(caught.exception), expected)
+
+
 class PacedAskTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0
@@ -210,6 +250,7 @@ class PacedAskTests(unittest.TestCase):
     def test_retry_succeeds_once_after_expected_wait(self):
         for code, delay in (("model_deadline_exceeded", 20.0),
                             ("model_network_failed", 20.0),
+                            ("model_server_failed", 20.0),
                             ("model_quota_blocked", 35.0)):
             with self.subTest(code=code):
                 e2._last_call[0] = 0.0
@@ -223,7 +264,7 @@ class PacedAskTests(unittest.TestCase):
                 self.assertEqual(self.ask.call_args.kwargs["timeout"], 60)
 
     def test_second_failure_propagates_without_third_attempt(self):
-        for code in ("model_deadline_exceeded", "model_network_failed"):
+        for code in ("model_deadline_exceeded", "model_network_failed", "model_server_failed"):
             with self.subTest(code=code):
                 e2._last_call[0] = 0.0
                 self.ask.reset_mock()
@@ -237,7 +278,7 @@ class PacedAskTests(unittest.TestCase):
                 self.sleep.assert_called_once_with(20.0)
 
     def test_insufficient_budget_preserves_original_error(self):
-        for code in ("model_deadline_exceeded", "model_network_failed"):
+        for code in ("model_deadline_exceeded", "model_network_failed", "model_server_failed"):
             with self.subTest(code=code):
                 e2._last_call[0] = 0.0
                 self.ask.reset_mock()
@@ -250,11 +291,15 @@ class PacedAskTests(unittest.TestCase):
                 self.sleep.assert_not_called()
 
     def test_other_errors_do_not_retry(self):
-        self.ask.side_effect = e2.DecisionError("model_worker_failed")
-        with self.assertRaisesRegex(e2.DecisionError, "^model_worker_failed$"):
-            e2.paced_ask({}, "test", self.now + 120)
-        self.ask.assert_called_once()
-        self.sleep.assert_not_called()
+        for code in ("model_worker_failed", "model_http_blocked_400"):
+            with self.subTest(code=code):
+                e2._last_call[0] = 0.0
+                self.ask.reset_mock()
+                self.ask.side_effect = e2.DecisionError(code)
+                with self.assertRaisesRegex(e2.DecisionError, "^" + code + "$"):
+                    e2.paced_ask({}, "test", self.now + 120)
+                self.ask.assert_called_once()
+                self.sleep.assert_not_called()
 
 
 if __name__ == "__main__":
