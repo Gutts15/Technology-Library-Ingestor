@@ -216,8 +216,10 @@ class CloudCycleTests(unittest.TestCase):
             self.assertEqual((r["e2_decisions"], r["action_hold"]), (1, 1))
         r4 = self.run_with("2026-11-04", broken)
         self.assertEqual((r4["e1_lotes_written"], r4["e2_decisions"], r4["e3"]), (0, 0, {}))
+        self.assertFalse((self.drive.base / CREATED).exists())
+        # Nothing was ever written, so the lease was never even taken.
         _, state, _ = coord.read_state(COORD)
-        self.assertEqual(state["state"], "FREE")
+        self.assertTrue(state is None or state["state"] == "FREE")
 
     def test_empty_day_is_a_clean_noop(self) -> None:
         r = self.run_cycle("2026-11-01")
