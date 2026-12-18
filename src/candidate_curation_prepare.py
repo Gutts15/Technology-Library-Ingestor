@@ -28,6 +28,7 @@ from typing import Any
 
 from candidate_queue import parse_headers, validate_candidate
 from candidate_semantic_contract import ALLOWED_EVIDENCE
+from candidate_validator import parse_master_index
 
 SCHEMA_VERSION = 1
 DRAFT_VERSION = "0.1.0"
@@ -45,10 +46,6 @@ STATUS_RE = re.compile(r"^(REFERENCE|TEST|DEPRECATED)$")
 DOMAIN_RE = re.compile(r"^[0-9]{2}_[A-Z0-9_]+$")
 CATEGORY_RE = re.compile(r"^[A-Z0-9_]+$")
 CANONICAL_PATH_RE = re.compile(r"^00_LIBRARY/[A-Za-z0-9_./-]+\.md$")
-MASTER_LINE_RE = re.compile(
-    r"^-\s+(TECHNOLOGY|PATTERN|PIPELINE|SOURCE)\s+-\s+(.+?)\s+"
-    r"\[(REFERENCE|TEST|DEPRECATED)\]\s+\(`([^`]+)`\)\s*$"
-)
 
 
 def utc_now() -> str:
@@ -111,22 +108,9 @@ def canonical_target(record_type: str, domain: str, category: str, slug: str) ->
 
 
 def master_records(master_text: str) -> list[dict[str, str]]:
-    records: list[dict[str, str]] = []
-    for line in master_text.splitlines():
-        match = MASTER_LINE_RE.fullmatch(line.strip())
-        if not match:
-            continue
-        record_type, title, status, path = match.groups()
-        records.append(
-            {
-                "record_type": record_type,
-                "title": title,
-                "title_key": normalize_title(title),
-                "status": status,
-                "path": path,
-            }
-        )
-    return records
+    return [{"record_type": record["type"], "title": record["title"],
+             "title_key": record["title_key"], "status": record["status"],
+             "path": record["path"]} for record in parse_master_index(master_text)]
 
 
 def strip_candidate_headers(text: str) -> str:

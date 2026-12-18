@@ -16,6 +16,7 @@ from e3_commit_fixture import (
 from e3_coordinator_fixture import resume_fixture
 from e3_lote_state import related_paths, verify_settlement
 from e3_recovery_fixture import MARKER, MARKER_BYTES, load_journal
+from library_index_build import load_records, planned_indexes, validate_record
 from tests.test_e3_transaction_preflight import E3PreflightTests
 
 
@@ -45,6 +46,11 @@ class E3CommittedFixtureTests(unittest.TestCase):
         return (self.root / LOTES / receipt).read_bytes()
 
     def test_create_commits_and_settles_without_duplicate_processing(self):
+        source = "00_LIBRARY/SOURCES/source-example.md"
+        self.case.write(source, b"RECORD_ID: 11111111111111111111\nTYPE: SOURCE\nSTATUS: REFERENCE\n"
+                                b"DOMAIN: SOURCES\nCATEGORY: EXAMPLES\nTITLE: Example\n")
+        for path, raw in planned_indexes(load_records(self.root, None), legacy=True).items():
+            self.case.write(path, raw)
         state, tx = exercise_commit(self.root, self.git, self.raw_lot, self.relative, self.decisions)
         self.assertEqual(state, "COMMITTED_RELEASED")
         self.assertTrue((self.root / self.target).exists())
@@ -54,6 +60,10 @@ class E3CommittedFixtureTests(unittest.TestCase):
         self.assertEqual(self.state()["release_reason"], "VERIFIED_COMMITTED")
         journal = load_journal(self.root, tx)
         self.assertEqual(journal["state"], "COMMITTED")
+        self.assertIn("00_LIBRARY/SOURCES/INDEX.md", {entry["path"] for entry in journal["indexes"]})
+        records = load_records(self.root, None)
+        expected = planned_indexes(records)
+        self.assertEqual({p: (self.root / p).read_bytes() for p in expected}, expected)
         self.assertEqual(resume_terminal_commit(self.root, self.git, self.raw_lot, self.relative, self.decisions),
                          "ALREADY_COMMITTED_RELEASED")
 
@@ -76,14 +86,16 @@ class E3CommittedFixtureTests(unittest.TestCase):
         self.assertEqual(self.state()["state"], "FREE")
 
     def test_no_write_hold_settles_without_git_owner(self):
+        legacy = planned_indexes(load_records(self.root, None), legacy=True)
+        for path, raw in legacy.items():
+            self.case.write(path, raw)
         hold = self.case.decision_bytes(self.case.decision())
         state, tx = exercise_commit(self.root, self.git, self.raw_lot, self.relative, hold)
         self.assertEqual((state, tx), ("NO_WRITE_SETTLED", None))
         self.assertEqual(verify_settlement(self.raw_lot, self.relative, hold, self.terminal_raw())["writes"], 0)
-        self.assertEqual((self.root / "00_LIBRARY/MASTER_INDEX.md").read_bytes(), self.original_master)
+        self.assertEqual({p: (self.root / p).read_bytes() for p in legacy}, legacy)
 
     def test_reference_update_retains_status_in_committed_canonical(self):
-        from library_index_build import validate_record, planned_indexes
         prior = self.case.original.replace(b"STATUS: TEST", b"STATUS: REFERENCE")
         self.case.write(self.case.canonical_path, prior)
         for p, data in planned_indexes([validate_record(self.case.canonical_path, prior)]).items():

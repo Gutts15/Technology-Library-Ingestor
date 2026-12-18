@@ -155,10 +155,10 @@ def load_live_context(
     }, []
 
 
-def capture_canonical_state(context: dict[str, Any]) -> dict[str, bytes | None]:
+def capture_canonical_state(context: dict[str, Any], *, index_writes: tuple[str, ...] = ()) -> dict[str, bytes | None]:
     reader = context["reader"]
     transaction = context["transaction"]
-    paths = set(affected_index_paths(transaction))
+    paths = set(affected_index_paths(transaction)).union(index_writes)
     for item in transaction.get("items", []):
         if isinstance(item, dict) and isinstance(item.get("target_path"), str):
             paths.add(item["target_path"])
@@ -174,6 +174,7 @@ def build_prepared_journal(
     owner: str,
     run_root: str,
     before_state: dict[str, bytes | None],
+    index_writes: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for item in transaction.get("items", []):
@@ -196,7 +197,7 @@ def build_prepared_journal(
         )
 
     indexes: list[dict[str, Any]] = []
-    for path in affected_index_paths(transaction):
+    for path in sorted(set(affected_index_paths(transaction)).union(index_writes)):
         current = before_state.get(path)
         indexes.append(
             {

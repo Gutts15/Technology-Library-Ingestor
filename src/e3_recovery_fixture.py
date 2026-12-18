@@ -19,12 +19,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from candidate_canonical_transaction_engine import execute_canonical_transaction
+from candidate_canonical_index_rebuild import build_index_plan
 from candidate_production_recovery_engine import execute_recovery
 from candidate_transaction_prewrite_arm import (
     affected_index_paths, build_prepared_journal, recovery_run_root,
 )
 from e1_lote_prepare import LOTES, encode
 from e3_transaction_preflight import compile_transaction
+from library_index_build import planned_indexes
 
 MARKER = "99_INBOX/CURATION/_synthetic-e3-fixture.marker"
 MARKER_BYTES = b"E3_SYNTHETIC_ONLY\n"
@@ -135,7 +137,13 @@ def prepare_fixture(root: Path, raw_lot: bytes, relative: str, raw_decisions: by
     if journal_path(root, transaction_id).exists():
         raise FixtureRecoveryError("existing_journal_requires_reconciliation")
     plan = dict(plan, finalize_batch_id=settlement["lote_id"])
-    affected = affected_index_paths(plan)
+    indexes, records, errors = build_index_plan(existing_paths, lambda p: read_optional(root, p))
+    if indexes is None or errors:
+        raise FixtureRecoveryError("prewrite_simulation_failed")
+    legacy = planned_indexes(records, legacy=True)
+    index_writes = tuple(path for path, expected in indexes.items()
+                         if expected != legacy[path] and read_optional(root, path) == legacy[path])
+    affected = set(affected_index_paths(plan)).union(index_writes)
     targets = {item["target_path"] for item in plan["items"]}
     if targets.intersection(affected):
         raise FixtureRecoveryError("path_overlap_invalid")
@@ -164,7 +172,7 @@ def prepare_fixture(root: Path, raw_lot: bytes, relative: str, raw_decisions: by
     journal = build_prepared_journal(
         transaction=plan, readiness_raw=raw_lot,
         authorization_raw=raw_decisions, transaction_raw=encode(plan),
-        owner=OWNER, run_root=run_root, before_state=before)
+        owner=OWNER, run_root=run_root, before_state=before, index_writes=index_writes)
     for group, key in (("items", "target_path"), ("indexes", "path")):
         for entry in journal[group]:
             p = entry[key]

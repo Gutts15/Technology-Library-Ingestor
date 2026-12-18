@@ -127,15 +127,20 @@ class TestE1Prepare(unittest.TestCase):
 
     def test_canonical_match_read_only(self):
         self.fixture()
-        line = "- TECHNOLOGY - React Bits [REFERENCE] (" + chr(96) + "00_LIBRARY/02_WEB_DEVELOPMENT/UI_COMPONENTS/technology-react-bits.md" + chr(96) + ")\n"
-        self.master.write_text("# MASTER_INDEX\n" + line, encoding="utf-8")
         target = "00_LIBRARY/02_WEB_DEVELOPMENT/UI_COMPONENTS/technology-react-bits.md"
         original = "RECORD_ID: 0123456789abcdef0123\nTITLE: React Bits\n## SUMMARY\nA component library.\n"
         self.write(target, original.encode("utf-8"))
-        lote, _, _ = e1.prepare(self.store, "2026-10-27")
-        matches = lote["itens"][0]["matches"]
-        self.assertEqual(matches[0]["record_id"], "0123456789abcdef0123")
-        self.assertEqual(matches[0]["summary"], "A component library.")
+        lines = {
+            "legacy": f"- TECHNOLOGY - React Bits [REFERENCE] (`{target}`)",
+            "markdown": f"- [React Bits]({target.removeprefix('00_LIBRARY/')}) [REFERENCE]",
+        }
+        for format_name, line in lines.items():
+            with self.subTest(format=format_name):
+                self.master.write_text("# MASTER_INDEX\n" + line + "\n", encoding="utf-8")
+                lote, _, _ = e1.prepare(self.store, "2026-10-27")
+                matches = lote["itens"][0]["matches"]
+                self.assertEqual(matches[0]["record_id"], "0123456789abcdef0123")
+                self.assertEqual(matches[0]["summary"], "A component library.")
         self.assertEqual((self.root / target).read_text(encoding="utf-8"), original)
 
     def test_duplicate_item_id_in_past_lotes_fails_closed(self):

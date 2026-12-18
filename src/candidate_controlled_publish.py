@@ -64,7 +64,7 @@ from candidate_transaction_prewrite_arm import (
 )
 from candidate_transaction_publish import read_json_file
 from candidate_transaction_receipt import build_receipt
-from library_index_build import RECORD_NAME_RE
+from library_index_build import RECORD_NAME_RE, planned_indexes
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = 1
@@ -190,16 +190,15 @@ def planned_index_changes(
             return expected_targets[path]
         return remote_cat(remote, path)
 
-    indexes, _, index_errors = build_index_plan(paths_after, virtual_reader)
+    indexes, records, index_errors = build_index_plan(paths_after, virtual_reader)
     if index_errors or indexes is None:
         return [], index_errors or ["virtual_index_plan_failed"]
 
-    changed = sorted(
-        path for path, expected in indexes.items()
-        if remote_cat(remote, path) != expected
-    )
+    current = {path: remote_cat(remote, path) for path in indexes}
+    changed = sorted(path for path, expected in indexes.items() if current[path] != expected)
     allowed = set(affected_index_paths(plan))
-    unexpected = sorted(set(changed) - allowed)
+    legacy = planned_indexes(records, legacy=True)
+    unexpected = [path for path in changed if path not in allowed and current[path] != legacy[path]]
     if unexpected:
         return changed, [f"unexpected_index_change_scope:{path}" for path in unexpected]
     return changed, []
@@ -575,7 +574,8 @@ def main() -> int:
         report["index_scope_verified"] = True
         report["live_revalidated_under_ownership"] = True
 
-        before_state = capture_canonical_state(owned_context)
+        index_writes = tuple(owned_index_writes)
+        before_state = capture_canonical_state(owned_context, index_writes=index_writes)
         journal = build_prepared_journal(
             transaction=owned_context["transaction"],
             readiness_raw=readiness_raw,
@@ -584,6 +584,7 @@ def main() -> int:
             owner=owner,
             run_root=run_root,
             before_state=before_state,
+            index_writes=index_writes,
         )
         expected_errors = bind_expected_post_hashes(
             journal, owned_context["transaction"], owned_paths,
@@ -620,6 +621,8 @@ def main() -> int:
 
         index_phase_marked = {"value": False}
         def index_writer(path: str, raw: bytes) -> bool:
+            if path not in index_writes or remote_cat(str(args.remote), path) != before_state[path]:
+                return False
             if not index_phase_marked["value"]:
                 assert journal is not None
                 journal["state"] = "REBUILDING_INDEXES"

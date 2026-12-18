@@ -6,9 +6,15 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import candidate_stage_14_verification as stage14
+import candidate_controlled_publish as publisher
 import e3_transaction_preflight as e3
+from candidate_curation_prepare import master_records
+from candidate_canonical_index_rebuild import verify_index_state
+from candidate_validator import parse_master_index
 from e1_lote_prepare import LOTES, encode
 from e2_gemini_decide import expected_record_id
 from library_index_build import planned_indexes, validate_record
@@ -92,6 +98,54 @@ class E3PreflightTests(unittest.TestCase):
         self.assertEqual(before, after)
         self.assertEqual((self.root / "00_LIBRARY/MASTER_INDEX.md").read_bytes(), self.initial_master)
 
+    def test_indexes_link_to_validated_records_from_their_own_directory(self):
+        raw = self.original.replace(b"TITLE: React Bits", b"TITLE: React [Bits] * Toolkit")
+        record = validate_record(self.canonical_path, raw)
+        source_path = "00_LIBRARY/SOURCES/source-example.md"
+        source = validate_record(source_path, (
+            b"RECORD_ID: 11111111111111111111\nTYPE: SOURCE\nSTATUS: REFERENCE\n"
+            b"DOMAIN: SOURCES\nCATEGORY: EXAMPLES\nTITLE: Example\n"
+        ))
+        indexes = planned_indexes([record, source])
+        master = indexes["00_LIBRARY/MASTER_INDEX.md"].decode()
+        domain = indexes["00_LIBRARY/02_WEB_DEVELOPMENT/INDEX.md"].decode()
+        label = r"React \[Bits\] \* Toolkit"
+        self.assertIn(f"- [{label}](02_WEB_DEVELOPMENT/UI_COMPONENTS/technology-react-bits.md) [TEST]", master)
+        self.assertIn(f"- [{label}](UI_COMPONENTS/technology-react-bits.md) [TEST]", domain)
+        self.assertIn(b"- [Example](source-example.md) [REFERENCE]", indexes["00_LIBRARY/SOURCES/INDEX.md"])
+        self.assertIn("GENERATED: TRUE\nRECORDS: 2\n", master)
+        self.assertIn("## 02_WEB_DEVELOPMENT\n\n### UI_COMPONENTS\n", master)
+        self.assertIn("## UI_COMPONENTS\n", domain)
+        invalid = "\n- [Escape](../04_AI_AGENTS/TOOLS/technology-x.md) [TEST]\n"
+        for parse in (parse_master_index, master_records):
+            self.assertEqual([(r["title"], r["path"]) for r in parse(master + invalid)],
+                             [(record["title"], self.canonical_path), ("Example", source_path)])
+
+    def test_create_hash_covers_domain_link(self):
+        plan, staged, _, _ = e3.compile_transaction(
+            self.root, self.lote_raw, self.path, self.decision_bytes(self.create_row()))
+        item = plan["items"][0]
+        raw = staged[item["content_path"]]
+        self.assertIn("## Links\n\n- [Índice do domínio](../INDEX.md)".encode(), raw)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), item["content_sha256"])
+
+    def test_receipt_verifier_checks_relative_master_and_domain_links(self):
+        record = validate_record(self.canonical_path, self.original)
+        files = {self.canonical_path: self.original, **planned_indexes([record])}
+        receipt = {"items": [{
+            "target_path": self.canonical_path,
+            "content_sha256": hashlib.sha256(self.original).hexdigest(),
+            "record_id": record["record_id"],
+            "action": "CREATE",
+        }]}
+        with patch.object(stage14, "remote_cat", side_effect=lambda _, path: files.get(path)):
+            _, errors = stage14.verify_receipt_targets("fixture:", receipt)
+            self.assertEqual(errors, [])
+            local = "00_LIBRARY/02_WEB_DEVELOPMENT/INDEX.md"
+            files[local] = files[local].replace(b"(UI_COMPONENTS/", b"(WRONG_CATEGORY/")
+            _, errors = stage14.verify_receipt_targets("fixture:", receipt)
+            self.assertEqual(errors, [f"domain_index_reference_missing:{self.canonical_path}"])
+
     def test_decision_hash_mismatch_fails(self):
         parsed = self.decision_bytes(self.decision()).decode().replace(
             hashlib.sha256(self.lote_raw).hexdigest(), "0" * 64)
@@ -112,6 +166,63 @@ class E3PreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(e3.PreflightError, "canonical_index_stale"):
             e3.simulate(self.root, self.lote_raw, self.path, self.decision_bytes(self.decision()))
 
+    def test_preflight_accepts_exact_legacy_and_rejects_drift(self):
+        record = validate_record(self.canonical_path, self.original)
+        legacy = planned_indexes([record], legacy=True)
+        master = legacy[e3.INDEX_PATH]
+        self.assertIn(f"- TECHNOLOGY - React Bits [TEST] (`{self.canonical_path}`)\n".encode(), master)
+        self.assertEqual(parse_master_index(master.decode()), parse_master_index(self.initial_master.decode()))
+        for path, raw in legacy.items():
+            self.write(path, raw)
+        decisions = self.decision_bytes(self.decision())
+        self.assertEqual(e3.simulate(self.root, self.lote_raw, self.path, decisions)["state"],
+                         "SIMULATED_NO_WRITES")
+        for path, raw in legacy.items():
+            with self.subTest(path=path):
+                self.write(path, raw + b"\n")
+                with self.assertRaisesRegex(e3.PreflightError, "canonical_index_stale"):
+                    e3.simulate(self.root, self.lote_raw, self.path, decisions)
+                self.write(path, raw)
+
+    def test_transaction_engine_migrates_legacy_and_final_verifier_rejects_it(self):
+        record = validate_record(self.canonical_path, self.original)
+        source_path = "00_LIBRARY/SOURCES/source-example.md"
+        source_raw = (b"RECORD_ID: 11111111111111111111\nTYPE: SOURCE\nSTATUS: REFERENCE\n"
+                      b"DOMAIN: SOURCES\nCATEGORY: EXAMPLES\nTITLE: Example\n")
+        source = validate_record(source_path, source_raw)
+        self.write(source_path, source_raw)
+        legacy = planned_indexes([record, source], legacy=True)
+        for path, raw in legacy.items():
+            self.write(path, raw)
+        plan, staged, paths, _ = e3.compile_transaction(
+            self.root, self.lote_raw, self.path, self.decision_bytes(self.create_row()))
+        files = {self.canonical_path: self.original, source_path: source_raw, **legacy, **staged}
+        source_index = "00_LIBRARY/SOURCES/INDEX.md"
+        with patch.object(publisher, "remote_cat", side_effect=lambda _, path: files.get(path)):
+            changed, errors = publisher.planned_index_changes("fixture:", plan, paths)
+            self.assertEqual(errors, [])
+            self.assertIn(source_index, changed)
+            files[source_index] += b"\n"
+            _, errors = publisher.planned_index_changes("fixture:", plan, paths)
+            self.assertEqual(errors, [f"unexpected_index_change_scope:{source_index}"])
+            files[source_index] = legacy[source_index]
+
+        def write(path, raw):
+            files[path] = raw
+            return True
+
+        _, errors = e3.execute_canonical_transaction(
+            plan, canonical_record_paths_before=paths, read_bytes=files.get,
+            write_record_bytes=write, write_index_bytes=write)
+        self.assertEqual(errors, [])
+        target = plan["items"][0]["target_path"]
+        records = [validate_record(target, files[target]), record, source]
+        expected = planned_indexes(records)
+        self.assertEqual({path: files[path] for path in expected}, expected)
+        final_legacy = planned_indexes(records, legacy=True)
+        self.assertEqual(verify_index_state(expected, read_bytes=final_legacy.get),
+                         [f"index_bytes_mismatch:{path}" for path in sorted(expected)])
+
     def test_hallucinated_quote_is_blocked(self):
         row = self.create_row()
         row["claims"][0]["evidence_quote"] = "This is not evidence"
@@ -120,7 +231,19 @@ class E3PreflightTests(unittest.TestCase):
 
     def test_update_requires_preserved_original_content(self):
         self.item["evidence_compact"]["evidence"]["samples"] = ["React Bits provides animated React components. A standalone export workflow is now supported."]
-        self.item["matches"] = [{"record_id": "0123456789abcdef0123", "title": "React Bits"}]
+        related_path = "00_LIBRARY/04_AI_AGENTS/TOOLS/technology-agent-tools.md"
+        related_raw = self.original.replace(b"0123456789abcdef0123", b"11111111111111111111").replace(
+            b"02_WEB_DEVELOPMENT", b"04_AI_AGENTS").replace(b"UI_COMPONENTS", b"TOOLS").replace(
+            b"TITLE: React Bits", b"TITLE: Agent Tools")
+        self.write(related_path, related_raw)
+        for path, raw in planned_indexes([validate_record(self.canonical_path, self.original),
+                                          validate_record(related_path, related_raw)]).items():
+            self.write(path, raw)
+        self.item["matches"] = [
+            {"record_id": "0123456789abcdef0123", "title": "React Bits"},
+            {"record_id": "11111111111111111111", "title": "Ignored match title"},
+            {"record_id": "22222222222222222222", "title": "Unknown record"},
+        ]
         self.lote["items_sha256"] = hashlib.sha256(encode(self.lote["itens"])).hexdigest()
         self.lote_raw = encode(self.lote)
         updated = self.original.decode() + "\n## EXTRA\nNew claims about React Bits.\n"
@@ -139,6 +262,9 @@ class E3PreflightTests(unittest.TestCase):
         self.assertIn(self.original.decode().strip(), merged)
         self.assertIn("Standalone export workflow supported", merged)
         self.assertNotIn("Old facts removed", merged)
+        self.assertIn("[Agent Tools](../../04_AI_AGENTS/TOOLS/technology-agent-tools.md)", merged)
+        self.assertNotIn("](technology-react-bits.md)", merged)
+        self.assertNotIn("Unknown record", merged)
         self.assertEqual((self.root / self.canonical_path).read_bytes(), self.original)
 
     def test_append_update_preserves_reference_status(self):

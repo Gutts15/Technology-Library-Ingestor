@@ -63,7 +63,7 @@ jobs:
           echo "${OUT}"
           grep -q 'library_index_build_ok mode=apply records=2 indexes=3 planned=3 updated=3 unchanged=0' <<<"${OUT}"
           grep -q '^RECORDS: 2$' "${TL_ROOT}/00_LIBRARY/MASTER_INDEX.md"
-          grep -q 'TECHNOLOGY - Figma \[REFERENCE\]' "${TL_ROOT}/00_LIBRARY/MASTER_INDEX.md"
+          grep -qE '^- \[Figma\]\([A-Za-z0-9_/-]+\.md\) \[REFERENCE\]$' "${TL_ROOT}/00_LIBRARY/MASTER_INDEX.md"
           grep -q '^# INDEX — 04_AI_AGENTS$' "${TL_ROOT}/00_LIBRARY/04_AI_AGENTS/INDEX.md"
           grep -q '^# INDEX — 07_DESIGN_CREATIVE$' "${TL_ROOT}/00_LIBRARY/07_DESIGN_CREATIVE/INDEX.md"
 

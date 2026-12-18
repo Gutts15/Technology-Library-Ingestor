@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import posixpath
 import re
 import sys
 import unicodedata
@@ -21,7 +22,7 @@ from candidate_validator import normalize_title, parse_master_index
 from candidate_transaction_plan import TRANSACTION_PLAN_VERSION
 from e1_lote_prepare import LOTES, Storage
 from e2_gemini_decide import DecisionError, lot_digest, strict_json, validate_lote, validate_model_output
-from library_index_build import local_record_paths, validate_record
+from library_index_build import local_record_paths, markdown_link, planned_indexes, validate_record
 
 MAX_DECISIONS_BYTES = 400 * 1024
 MAX_LOTE_BYTES = 200 * 1024
@@ -105,6 +106,23 @@ def nonwrite_decision_is_safe(decision: dict) -> None:
         raise PreflightError("unexpected_action")
 
 
+def append_record_links(raw: bytes, record: dict, matches: list[dict],
+                        inventory: dict[str, dict]) -> bytes:
+    directory = posixpath.dirname(record["path"])
+    domain_index = f"00_LIBRARY/{record['domain']}/INDEX.md"
+    links = {"- " + markdown_link("Índice do domínio", posixpath.relpath(domain_index, directory))}
+    for match in matches:
+        related = inventory.get(match["record_id"])
+        if related is not None and related["path"] != record["path"]:
+            relative = posixpath.relpath(related["path"], directory)
+            links.add("- " + markdown_link(related["title"], relative))
+    existing = set(raw.decode("utf-8").splitlines())
+    additions = sorted(links - existing)
+    if not additions:
+        return raw
+    return raw.rstrip(b"\n") + ("\n\n## Links\n\n" + "\n".join(additions) + "\n").encode("utf-8")
+
+
 def compile_transaction(root: Path, raw_lote: bytes, lot_relative: str,
                         raw_decisions: bytes) -> tuple[dict, dict[str, bytes], list[str], dict]:
     try:
@@ -131,16 +149,27 @@ def compile_transaction(root: Path, raw_lote: bytes, lot_relative: str,
     paths = local_record_paths(root)
     if not paths:
         raise PreflightError("canonical_inventory_missing")
-    baseline_indexes, records, errors = build_index_plan(paths, lambda p: (root / p).read_bytes() if (root / p).is_file() else None)
-    if errors or baseline_indexes is None or baseline_indexes.get(INDEX_PATH) != master:
+
+    def read_baseline(path: str) -> bytes | None:
+        file = root / path
+        return file.read_bytes() if file.is_file() else None
+
+    baseline_indexes, records, errors = build_index_plan(paths, read_baseline)
+    if errors or baseline_indexes is None:
         raise PreflightError("canonical_index_stale")
+    legacy_indexes = planned_indexes(records, legacy=True)
+    for path, expected in baseline_indexes.items():
+        current = master if path == INDEX_PATH else read_baseline(path)
+        if current not in (expected, legacy_indexes[path]):
+            raise PreflightError("canonical_index_stale")
     # The canonical index is an authority for record IDs and paths, not a
     # justification to create a name colliding with existing knowledge.
     indexed = parse_master_index(master_text)
     if len(indexed) != len(records):
         raise PreflightError("canonical_index_mismatch")
     title_keys = {(r["type"], r["title_key"]) for r in indexed}
-    record_ids: dict[str, str] = {r["record_id"]: r["path"] for r in records}
+    inventory = {r["record_id"]: r for r in records}
+    record_ids: dict[str, str] = {rid: record["path"] for rid, record in inventory.items()}
     overlay: dict[str, bytes] = {}
     staged: dict[str, bytes] = {}
     planned = []
@@ -179,7 +208,7 @@ def compile_transaction(root: Path, raw_lote: bytes, lot_relative: str,
             raise PreflightError("batch_target_collision")
         targets.add(target)
         try:
-            validate_record(target, raw)
+            record = validate_record(target, raw)
         except ValueError:
             raise PreflightError("canonical_record_invalid") from None
         if action == "CREATE":
@@ -210,12 +239,14 @@ def compile_transaction(root: Path, raw_lote: bytes, lot_relative: str,
             # Discard model-written replacement prose. Merge only validated,
             # quote-grounded claims beneath the original canonical bytes.
             raw = append_verified_claims(original, decision["claims"])
-            try:
-                validate_record(target, raw)
-            except ValueError:
-                raise PreflightError("update_merged_record_invalid") from None
             base_sha = checksum(original)
             condition = "EXACT_BASE_SHA"
+        raw = append_record_links(raw, record, item["matches"], inventory)
+        try:
+            validate_record(target, raw)
+        except ValueError:
+            code = "update_merged_record_invalid" if action == "UPDATE" else "canonical_record_invalid"
+            raise PreflightError(code) from None
         content_path = PATH_PREFIX + item["item_id"] + ".md"
         staged[content_path] = raw
         planned.append({"lane": "NEW" if action == "CREATE" else "UPDATE",
