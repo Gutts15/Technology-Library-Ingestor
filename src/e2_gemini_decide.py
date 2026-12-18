@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from e1_lote_prepare import LOTES, Storage, encode, ID_RE, SHA_RE
+from e3_lote_state import REANALYSIS_CODE, build_reanalysis, reanalysis_path
 
 MODEL = "gemini-3.5-flash-lite"
 MAX_MODEL_RESPONSE = 128 * 1024
@@ -488,6 +489,7 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
         if not api_key:
             raise DecisionError("model_key_missing")
         replies = []
+        reanalyse: list[str] = []
         deadline = time.monotonic() + max_seconds
         for item in lote["itens"]:
             remaining = deadline - time.monotonic()
@@ -504,15 +506,25 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
                     raise
                 HOLD_CODES[str(exc)] = HOLD_CODES.get(str(exc), 0) + 1
                 replies.append(hold_decision(item))
+                if str(exc) == REANALYSIS_CODE:
+                    reanalyse.append(item["item_id"])
                 continue
             replies.append(checked_or_hold(item, reply))
         responses = {"decisoes": replies}
+    else:
+        reanalyse = []
     file = build_decision_file(raw, relative, responses)
     target = LOTES + "/" + relative.replace("lote", "decisoes", 1)
     if apply:
         if store.has_decisions(relative):
             raise DecisionError("decision_already_exists")
-        store.create(target, encode(file))
+        raw_decisions = encode(file)
+        store.create(target, raw_decisions)
+        if reanalyse:
+            # Written after the decisions: if this write is lost, those items
+            # simply stay HOLD (the safe outcome), never get decided twice.
+            sidecar = build_reanalysis(raw, raw_decisions, reanalyse)
+            store.create(LOTES + "/" + reanalysis_path(relative), encode(sidecar))
     return len(file["decisoes"]), int(apply)
 
 

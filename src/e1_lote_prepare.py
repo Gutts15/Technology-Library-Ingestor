@@ -136,9 +136,19 @@ def validate_index(value: Any) -> list[dict[str, str]]:
 
 
 def past_state(store: Storage) -> tuple[set[str], bool, set[str]]:
-    from e3_lote_state import LotStateError, related_paths, verify_settlement
+    """Items E1 must skip, whether a lot is still pending, and lot names.
 
-    seen = set()
+    An item may appear in a later lot only as a reanalysis: every earlier
+    appearance was settled as the HOLD E2 writes for an unusable Gemini answer
+    and is listed in that lot's reanalysis sidecar, up to REANALYSIS_LIMIT
+    times. Such an item is left out of the skip set while it has tries left.
+    """
+    from e3_lote_state import (
+        REANALYSIS_LIMIT, LotStateError, reanalysis_items, reanalysis_path,
+        related_paths, verify_settlement)
+
+    occurrences: dict[str, int] = {}
+    flagged: dict[str, int] = {}
     pending = False
     names = set()
     inventory = set(store.inventory_files())
@@ -152,30 +162,50 @@ def past_state(store: Storage) -> tuple[set[str], bool, set[str]]:
         rows = data.get("itens")
         if not isinstance(rows, list) or len(rows) > MAX_ITEMS:
             raise PreparationError("previous_lote_invalid")
+        in_lot = set()
         for row in rows:
             key = row.get("item_id") if isinstance(row, dict) else None
-            if not isinstance(key, str) or not ID_RE.fullmatch(key) or key in seen:
+            if not isinstance(key, str) or not ID_RE.fullmatch(key) or key in in_lot:
                 raise PreparationError("previous_lote_invalid")
-            seen.add(key)
+            in_lot.add(key)
+            occurrences[key] = occurrences.get(key, 0) + 1
         if data["status"] == "PRONTO":
             try:
                 decisions_subpath, receipt_subpath = related_paths(subpath)
+                retry_subpath = reanalysis_path(subpath)
             except LotStateError:
                 raise PreparationError("previous_lote_path_invalid") from None
             if receipt_subpath in inventory:
                 if decisions_subpath not in inventory:
                     raise PreparationError("settlement_decisions_missing")
+                raw_decisions = store.read(LOTES + "/" + decisions_subpath, max_bytes=400 * 1024)
                 try:
                     verify_settlement(
-                        raw, subpath,
-                        store.read(LOTES + "/" + decisions_subpath, max_bytes=400 * 1024),
+                        raw, subpath, raw_decisions,
                         store.read(LOTES + "/" + receipt_subpath, max_bytes=120 * 1024))
                 except LotStateError:
                     raise PreparationError("settlement_invalid") from None
+                if retry_subpath in inventory:
+                    try:
+                        marked = reanalysis_items(
+                            raw, raw_decisions,
+                            store.read(LOTES + "/" + retry_subpath, max_bytes=16 * 1024))
+                    except LotStateError:
+                        raise PreparationError("reanalysis_invalid") from None
+                    for key in marked & in_lot:
+                        flagged[key] = flagged.get(key, 0) + 1
             else:
                 pending = True
         names.add(subpath)
-    return seen, pending, names
+    skip = set()
+    for key, count in occurrences.items():
+        tries = flagged.get(key, 0)
+        # Each repeat must follow a marked HOLD, within the limit.
+        if count > 1 and (count > REANALYSIS_LIMIT + 1 or tries < count - 1):
+            raise PreparationError("previous_lote_invalid")
+        if not (tries == count and count <= REANALYSIS_LIMIT):
+            skip.add(key)
+    return skip, pending, names
 
 
 def index_matches(store: Storage, master: str, evidence: dict[str, Any]) -> list[dict]:

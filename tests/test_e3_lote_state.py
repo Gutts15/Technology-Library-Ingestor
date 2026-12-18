@@ -51,6 +51,76 @@ class LotSidecarStateTests(unittest.TestCase):
         self.store.create(LOTES + "/" + self.receipt_rel, encode(sidecar))
         return raw_decisions, sidecar
 
+    def settle_invalid_hold(self, raw_lot, relative, *, mark=True):
+        """Settle a lot as E2 does after an unparseable Gemini answer."""
+        import json
+        from e3_lote_state import build_reanalysis, reanalysis_path
+        lot = json.loads(raw_lot)
+        rows = [{"item_id": row["item_id"], "acao": "HOLD", "motivo": "MODEL_UNCERTAIN",
+                 "confianca": 0, "record_type": None, "route": None,
+                 "target_record_id": None, "record_markdown": None, "claims": []}
+                for row in lot["itens"]]
+        raw_decisions = encode({"schema_version": 1, "lote_id": lot["lote_id"],
+                                "lote_sha256": hashlib.sha256(raw_lot).hexdigest(),
+                                "model": MODEL, "canonical_write_performed": False,
+                                "decisoes": rows})
+        decisions_rel, receipt_rel = related_paths(relative)
+        receipt = build_terminal_receipt(raw_lot, relative, raw_decisions,
+                                         commit_journal=None, verified_receipt_raw=None)
+        self.store.create(LOTES + "/" + decisions_rel, raw_decisions)
+        self.store.create(LOTES + "/" + receipt_rel, encode(receipt))
+        if mark:
+            sidecar = build_reanalysis(raw_lot, raw_decisions, [r["item_id"] for r in rows])
+            self.store.create(LOTES + "/" + reanalysis_path(relative), encode(sidecar))
+
+    def test_invalid_answer_hold_is_reanalysed_twice_then_final(self):
+        from e1_lote_prepare import past_state, prepare
+        item = self.lot["itens"][0]["item_id"]
+        raw, relative = self.raw, self.relative
+        for attempt, day in enumerate(("2026-10-28", "2026-10-29"), start=1):
+            self.settle_invalid_hold(raw, relative)
+            skip, pending, _ = past_state(self.store)
+            self.assertFalse(pending)
+            self.assertNotIn(item, skip)
+            lot, path, _ = prepare(self.store, day)
+            self.assertEqual([r["item_id"] for r in lot["itens"]], [item])
+            raw = encode(lot)
+            self.store.create(path, raw)
+            relative = path[len(LOTES) + 1:]
+        self.settle_invalid_hold(raw, relative)  # second reanalysis also failed
+        skip, pending, _ = past_state(self.store)
+        self.assertIn(item, skip)
+        self.assertEqual(prepare(self.store, "2026-10-30")[0], None)
+
+    def test_hold_without_reanalysis_mark_is_final(self):
+        from e1_lote_prepare import past_state, prepare
+        self.settle_invalid_hold(self.raw, self.relative, mark=False)
+        skip, _, _ = past_state(self.store)
+        self.assertIn(self.lot["itens"][0]["item_id"], skip)
+        self.assertIsNone(prepare(self.store, "2026-10-28")[0])
+
+    def test_repeated_item_without_marked_hold_rejected(self):
+        from e1_lote_prepare import past_state
+        self.create_sidecar()  # HOLD with confidence 0.6: not an unusable answer
+        again = dict(self.lot, lote_id="2026-10-28-01", created_date_brt="2026-10-28")
+        self.store.create(LOTES + "/2026-10-28/lote.json", encode(again))
+        with self.assertRaisesRegex(PreparationError, "previous_lote_invalid"):
+            past_state(self.store)
+
+    def test_reanalysis_sidecar_must_bind_to_held_items(self):
+        from e3_lote_state import build_reanalysis, reanalysis_items
+        raw_decisions = encode(self.response())  # HOLD 0.6, not an unusable answer
+        item = self.lot["itens"][0]["item_id"]
+        with self.assertRaisesRegex(LotStateError, "reanalysis_items_invalid"):
+            build_reanalysis(self.raw, raw_decisions, [item])
+        response = self.response()
+        response["decisoes"][0]["confianca"] = 0
+        raw_decisions = encode(response)
+        sidecar = build_reanalysis(self.raw, raw_decisions, [item])
+        self.assertEqual(reanalysis_items(self.raw, raw_decisions, encode(sidecar)), {item})
+        with self.assertRaisesRegex(LotStateError, "reanalysis_sidecar_unbound"):
+            reanalysis_items(self.raw, raw_decisions, encode(dict(sidecar, decisoes_sha256="0" * 64)))
+
     def test_pending_lot_blocks_new_work_without_receipt(self):
         from e1_lote_prepare import past_state
         _, pending, _ = past_state(self.store)
