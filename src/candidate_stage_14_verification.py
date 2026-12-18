@@ -29,7 +29,8 @@ from candidate_retrieval_routing_local import (
 )
 from candidate_remote_recovery_probe import remote_cat
 from candidate_stage_13_verification import load_validated_records, strict_record_paths
-from library_index_build import validate_record
+from candidate_validator import parse_master_index
+from library_index_build import render_entry, validate_record
 
 SCHEMA_VERSION = 1
 STAGE14_VERSION = "0.2.0"
@@ -101,6 +102,7 @@ def verify_receipt_targets(
         master_text = master.decode("utf-8")
     except UnicodeDecodeError:
         return [], ["master_utf8"]
+    master_paths = {record["path"] for record in parse_master_index(master_text)}
 
     for index, item in enumerate(items):
         if not isinstance(item, dict):
@@ -139,7 +141,7 @@ def verify_receipt_targets(
         if record["record_id"] != record_id:
             errors.append(f"target_record_id_mismatch:{target}")
 
-        if target not in master_text:
+        if target not in master_paths:
             errors.append(f"master_reference_missing:{target}")
 
         index_path = target_index_path(target)
@@ -155,7 +157,12 @@ def verify_receipt_targets(
         except UnicodeDecodeError:
             errors.append(f"domain_index_utf8:{index_path}")
             continue
-        if Path(target).name not in index_text:
+        directory = index_path.rsplit("/", 1)[0]
+        legacy = (
+            f"- {record['record_type']} - {record['title']} "
+            f"[{record['status']}] (`{Path(target).name}`)"
+        )
+        if not {legacy, render_entry(record, directory)}.intersection(index_text.splitlines()):
             errors.append(f"domain_index_reference_missing:{target}")
 
         verified.append(

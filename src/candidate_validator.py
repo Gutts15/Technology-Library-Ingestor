@@ -36,6 +36,7 @@ from candidate_queue import (
     read_remote_text,
     validate_candidate,
 )
+from library_index_build import parse_link_entry
 
 VALIDATOR_VERSION = "0.1.0"
 SCHEMA_VERSION = 1
@@ -70,10 +71,12 @@ def normalize_title(value: str) -> str:
 def parse_master_index(text: str) -> list[dict[str, str]]:
     records: list[dict[str, str]] = []
     for raw in text.splitlines():
-        match = CANONICAL_LINE_RE.fullmatch(raw.strip())
-        if not match:
+        line = raw.strip()
+        match = CANONICAL_LINE_RE.fullmatch(line)
+        entry = match.groups() if match else parse_link_entry(line)
+        if entry is None:
             continue
-        record_type, title, status, path = match.groups()
+        record_type, title, status, path = entry
         records.append({
             "type": record_type,
             "title": title,

@@ -19,6 +19,7 @@ from typing import Any
 
 from evidence_quality import assess_evidence, usable_summary
 from file_evidence_candidate_bridge import bound_envelope, FILE_ROOT
+from library_index_build import parse_link_entry
 from ready_evidence_bridge import read_json_bytes
 
 LOTES = "99_INBOX/CURATION/LOTES"
@@ -182,9 +183,13 @@ def index_matches(store: Storage, master: str, evidence: dict[str, Any]) -> list
     matches = []
     for line in master.splitlines():
         record = INDEX_LINE.fullmatch(line)
-        if not record:
-            continue
-        record_type, title, path = record.groups()
+        if record:
+            record_type, title, path = record.groups()
+        else:
+            linked = parse_link_entry(line)
+            if linked is None or linked[0] == "SOURCE":
+                continue
+            record_type, title, _, path = linked
         if len(title) < 5 or title.casefold() not in text:
             continue
         raw = store.read(path, max_bytes=128 * 1024).decode("utf-8")

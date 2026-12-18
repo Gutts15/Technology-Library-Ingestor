@@ -24,7 +24,7 @@ import os
 import re
 import subprocess
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 RECORD_NAME_RE = re.compile(
@@ -36,6 +36,11 @@ CATEGORY_RE = re.compile(r"^[A-Z0-9_]+$")
 ALLOWED_TYPES = {"TECHNOLOGY", "PATTERN", "PIPELINE", "SOURCE"}
 ALLOWED_STATUS = {"REFERENCE", "TEST", "DEPRECATED"}
 MAX_RECORD_BYTES = 128 * 1024
+LINK_ENTRY_RE = re.compile(
+    r"^- \[((?:\\[^\n]|[^\\\[\]])+)\]\(([A-Za-z0-9_/-]+\.md)\)"
+    r" \[(REFERENCE|TEST|DEPRECATED)\]$"
+)
+LABEL_ESCAPE_RE = re.compile(r"([\\\[\]`*_<>~|&])")
 
 
 def run_rclone(arguments: list[str]) -> subprocess.CompletedProcess[str]:
@@ -199,7 +204,43 @@ def load_records(root: Path | None, remote: str | None) -> list[dict[str, str]]:
     return sorted(records, key=lambda r: (r["domain"], r["category"], r["record_type"], r["title"].casefold()))
 
 
-def render_master(records: list[dict[str, str]]) -> bytes:
+def markdown_link(title: str, path: str) -> str:
+    label = LABEL_ESCAPE_RE.sub(r"\\\1", title)
+    return f"[{label}]({path})"
+
+
+def render_entry(record: dict[str, str], directory: str, *, legacy: bool = False) -> str:
+    if legacy:
+        path = record["path"] if directory == "00_LIBRARY" else Path(record["path"]).name
+        return f"- {record['record_type']} - {record['title']} [{record['status']}] (`{path}`)"
+    relative = PurePosixPath(record["path"]).relative_to(directory).as_posix()
+    return f"- {markdown_link(record['title'], relative)} [{record['status']}]"
+
+
+def parse_link_entry(line: str, directory: str = "00_LIBRARY") -> tuple[str, str, str, str] | None:
+    match = LINK_ENTRY_RE.fullmatch(line)
+    if not match:
+        return None
+    label, relative, status = match.groups()
+    title = re.sub(r"\\(.)", r"\1", label)
+    if not title.strip() or markdown_link(title, relative) != f"[{label}]({relative})":
+        return None
+    path = f"{directory}/{relative}"
+    parts = path.split("/")
+    filename = RECORD_NAME_RE.fullmatch(parts[-1])
+    if not filename:
+        return None
+    record_type = filename[1].upper()
+    if record_type == "SOURCE":
+        if len(parts) != 3 or parts[1] != "SOURCES":
+            return None
+    elif (len(parts) != 4 or parts[1] == "SOURCES"
+          or not DOMAIN_RE.fullmatch(parts[1]) or not CATEGORY_RE.fullmatch(parts[2])):
+        return None
+    return record_type, title, status, path
+
+
+def render_master(records: list[dict[str, str]], *, legacy: bool = False) -> bytes:
     lines = [
         "# MASTER_INDEX",
         "",
@@ -220,14 +261,12 @@ def render_master(records: list[dict[str, str]]) -> bytes:
         for category in sorted(categories):
             lines.extend([f"### {category}", ""])
             for record in categories[category]:
-                lines.append(
-                    f"- {record['record_type']} - {record['title']} [{record['status']}] (`{record['path']}`)"
-                )
+                lines.append(render_entry(record, "00_LIBRARY", legacy=legacy))
             lines.append("")
     return ("\n".join(lines).rstrip() + "\n").encode("utf-8")
 
 
-def render_local(domain: str, records: list[dict[str, str]]) -> bytes:
+def render_local(domain: str, records: list[dict[str, str]], *, legacy: bool = False) -> bytes:
     lines = [
         f"# INDEX — {domain}",
         "",
@@ -243,20 +282,18 @@ def render_local(domain: str, records: list[dict[str, str]]) -> bytes:
     for category in sorted(categories):
         lines.extend([f"## {category}", ""])
         for record in categories[category]:
-            lines.append(
-                f"- {record['record_type']} - {record['title']} [{record['status']}] (`{Path(record['path']).name}`)"
-            )
+            lines.append(render_entry(record, f"00_LIBRARY/{domain}", legacy=legacy))
         lines.append("")
     return ("\n".join(lines).rstrip() + "\n").encode("utf-8")
 
 
-def planned_indexes(records: list[dict[str, str]]) -> dict[str, bytes]:
-    output = {"00_LIBRARY/MASTER_INDEX.md": render_master(records)}
+def planned_indexes(records: list[dict[str, str]], *, legacy: bool = False) -> dict[str, bytes]:
+    output = {"00_LIBRARY/MASTER_INDEX.md": render_master(records, legacy=legacy)}
     domains: dict[str, list[dict[str, str]]] = {}
     for record in records:
         domains.setdefault(record["domain"], []).append(record)
     for domain, items in domains.items():
-        output[f"00_LIBRARY/{domain}/INDEX.md"] = render_local(domain, items)
+        output[f"00_LIBRARY/{domain}/INDEX.md"] = render_local(domain, items, legacy=legacy)
     return output
 
 

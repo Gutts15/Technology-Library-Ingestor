@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import e3_remote_readonly_audit as a
 from tests.test_e3_transaction_preflight import E3PreflightTests
+from library_index_build import planned_indexes, validate_record
 
 
 class TestE3ReadOnly(unittest.TestCase):
@@ -58,6 +59,21 @@ class TestE3ReadOnly(unittest.TestCase):
         result = self.call(pending=True)
         self.assertEqual(result["pending"], "SIMULATED_NO_WRITES")
         self.assertEqual(self.canonical["00_LIBRARY/MASTER_INDEX.md"], master)
+
+    def test_legacy_snapshot_keeps_original_bytes_and_rejects_drift(self):
+        record = validate_record(self.fixture.canonical_path, self.fixture.original)
+        legacy = planned_indexes([record], legacy=True)
+        self.canonical.update(legacy)
+        baseline = a.snapshot_canonical("tl:", read_file=self.read, list_files=self.listing)
+        self.assertEqual(baseline, self.canonical)
+        self.assertEqual(self.call(pending=True)["pending"], "SIMULATED_NO_WRITES")
+        for path, raw in legacy.items():
+            with self.subTest(path=path):
+                self.canonical[path] = raw + b"\n"
+                code = "master_stale" if path == a.INDEX else "domain_index_stale"
+                with self.assertRaisesRegex(a.AuditFailure, code):
+                    self.call()
+                self.canonical[path] = raw
 
     def test_pending_receipt_skips_settled_lot(self):
         self.private[a.LOTES + "/2026-10-27/recibo.json"] = b"{}"
