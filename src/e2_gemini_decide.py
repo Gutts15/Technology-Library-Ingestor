@@ -613,10 +613,10 @@ def publishable(store: "DecisionStore", raw: bytes, relative: str, items: list[d
     return None
 
 
-# Space calls and retry transient failures once.
+# Space calls; retry quota once and transient transport failures with growing waits.
 MIN_CALL_GAP_SECONDS = 7.0
 QUOTA_RETRY_WAIT_SECONDS = 35.0
-SLOW_RETRY_WAIT_SECONDS = 20.0
+SLOW_RETRY_WAITS_SECONDS = (20.0, 60.0, 120.0)
 CALL_TIMEOUT_SECONDS = 60.0
 WAIT_MARGIN_SECONDS = 5.0
 _last_call = [0.0]
@@ -625,7 +625,9 @@ _last_call = [0.0]
 def paced_ask(item: dict, api_key: str, deadline: float) -> dict:
     retry_wait = 0.0
     slow_error = None
-    for attempt in (0, 1):
+    slow_waits = iter(SLOW_RETRY_WAITS_SECONDS)
+    quota_retried = False
+    while True:  # bounded: at most one quota retry plus one per slow wait
         now = time.monotonic()
         wait = max(_last_call[0] + MIN_CALL_GAP_SECONDS - now, retry_wait)
         if slow_error is not None and now + wait + CALL_TIMEOUT_SECONDS >= deadline - WAIT_MARGIN_SECONDS:
@@ -643,13 +645,13 @@ def paced_ask(item: dict, api_key: str, deadline: float) -> dict:
         try:
             return ask_gemini(item, api_key, timeout=min(CALL_TIMEOUT_SECONDS, remaining))
         except DecisionError as exc:
-            # Retry quota and transient transport failures once.
-            if attempt:
-                raise
-            if str(exc) == "model_quota_blocked":
-                retry_wait = QUOTA_RETRY_WAIT_SECONDS
+            if str(exc) == "model_quota_blocked" and not quota_retried:
+                quota_retried = True
+                retry_wait, slow_error = QUOTA_RETRY_WAIT_SECONDS, None
             elif str(exc) in {"model_deadline_exceeded", "model_network_failed", "model_server_failed"}:
-                retry_wait = SLOW_RETRY_WAIT_SECONDS
+                retry_wait = next(slow_waits, None)
+                if retry_wait is None:
+                    raise
                 slow_error = exc
             else:
                 raise

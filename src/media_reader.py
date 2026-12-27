@@ -196,7 +196,7 @@ def paced(payload: dict, api_key: str) -> Any:
                                            "model_network_failed", "model_server_failed"}:
                 raise
             time.sleep(e2.QUOTA_RETRY_WAIT_SECONDS if str(exc) == "model_quota_blocked"
-                       else e2.SLOW_RETRY_WAIT_SECONDS)
+                       else e2.SLOW_RETRY_WAITS_SECONDS[0])
     raise ReaderError("model_worker_failed")
 
 
