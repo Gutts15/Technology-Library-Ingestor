@@ -20,7 +20,7 @@ from candidate_canonical_transaction_engine import execute_canonical_transaction
 from candidate_canonical_index_rebuild import build_index_plan
 from candidate_validator import normalize_title, parse_master_index
 from candidate_transaction_plan import TRANSACTION_PLAN_VERSION
-from e1_lote_prepare import LOTES, Storage
+from e1_lote_prepare import LOTES, Storage, clean_origin
 from e2_gemini_decide import DecisionError, lot_digest, strict_json, validate_lote, validate_model_output
 from library_index_build import local_record_paths, markdown_link, planned_indexes, validate_record
 
@@ -128,6 +128,33 @@ def mark_validated_by_cycle(raw: bytes, *, keep_existing: bool) -> bytes:
         end -= 1
     lines.insert(end, VALIDATED_BY_CYCLE)
     return "\n".join(lines).encode("utf-8")
+
+
+def origin_lines(origin: list[dict]) -> list[str]:
+    """Where the knowledge came from, readable after the file left DROP_HERE."""
+    rows = clean_origin(origin)
+    if not rows:
+        return []
+    joined = {key: ", ".join(dict.fromkeys(r[key] for r in rows if r[key]))
+              for key in ("name", "file_id", "dropped")}
+    lines = [("SOURCE_FILE", joined["name"]), ("SOURCE_FILE_ID", joined["file_id"]),
+             ("SOURCE_DATE_INGESTED", joined["dropped"])]
+    return [f"{key}: {value}" for key, value in lines if value]
+
+
+def add_origin(raw: bytes, origin: list[dict], *, action: str) -> bytes:
+    """Provenance goes in the header of a new record, or under the added claims."""
+    rows = origin_lines(origin)
+    if not rows:
+        return raw
+    if action == "UPDATE":
+        return raw.rstrip(b"\n") + ("\n- Origem: " + "; ".join(rows) + "\n").encode("utf-8")
+    lines = raw.decode("utf-8").split("\n")
+    end = 0
+    while end < len(lines) and HEADER_LINE.match(lines[end]):
+        end += 1
+    keep = [line for line in lines[:end] if not line.startswith("SOURCE_")]
+    return "\n".join([*keep, *rows, *lines[end:]]).encode("utf-8")
 
 
 def nonwrite_decision_is_safe(decision: dict) -> None:
@@ -246,6 +273,7 @@ def compile_transaction(root: Path, raw_lote: bytes, lot_relative: str,
                     or (header["TYPE"], normalize_title(header["TITLE"])) in title_keys
                     or (root / target).exists()):
                 raise PreflightError("create_canonical_collision")
+            raw = add_origin(raw, item.get("origin"), action=action)
             base_sha = None
             condition = "TARGET_ABSENT"
             title_keys.add((header["TYPE"], normalize_title(header["TITLE"])))
@@ -268,6 +296,7 @@ def compile_transaction(root: Path, raw_lote: bytes, lot_relative: str,
             # Discard model-written replacement prose. Merge only validated,
             # quote-grounded claims beneath the original canonical bytes.
             raw = append_verified_claims(original, decision["claims"])
+            raw = add_origin(raw, item.get("origin"), action=action)
             base_sha = checksum(original)
             condition = "EXACT_BASE_SHA"
         raw = append_record_links(raw, record, item["matches"], inventory)

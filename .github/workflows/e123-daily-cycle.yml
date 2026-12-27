@@ -35,21 +35,8 @@ jobs:
           grep " rclone-$v-linux-amd64.deb\$" SHA256SUMS | sha256sum -c - >/dev/null
           sudo dpkg -i "rclone-$v-linux-amd64.deb" >/dev/null
           sudo apt-get update -qq >/dev/null 2>&1
-          sudo apt-get install -y -qq ffmpeg tesseract-ocr tesseract-ocr-por poppler-utils fonts-dejavu-core >/dev/null 2>&1
-          python3 -m pip install --quiet -r "$GITHUB_WORKSPACE/requirements-spreadsheet.txt" Pillow==12.3.0
-          python3 -m pip install --quiet -r "$GITHUB_WORKSPACE/requirements-transcription.txt"
-
-      - name: Fetch local speech model (free, runs on the runner CPU)
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os
-          from huggingface_hub import snapshot_download
-          path = snapshot_download("Systran/faster-whisper-small",
-                                   local_dir=os.environ["RUNNER_TEMP"] + "/whisper-small")
-          assert os.path.isfile(path + "/model.bin")
-          PY
-          echo "TL_WHISPER_MODEL=$RUNNER_TEMP/whisper-small" >> "$GITHUB_ENV"
+          sudo apt-get install -y -qq ffmpeg poppler-utils >/dev/null 2>&1
+          python3 -m pip install --quiet -r "$GITHUB_WORKSPACE/requirements-spreadsheet.txt"
 
       - name: Configure Drive client
         env:
@@ -61,14 +48,15 @@ jobs:
           printf '%s' "$TL_RCLONE_CONFIG" > "$RUNNER_TEMP/tl-rclone.conf"
           echo "RCLONE_CONFIG=$RUNNER_TEMP/tl-rclone.conf" >> "$GITHUB_ENV"
 
-      - name: Skip a scheduled run if today's cycle already ended OK
+      - name: Skip a scheduled run if today's cycle ended OK and nothing waits
         id: guard
         if: github.event_name == 'schedule'
         run: |
           set -uo pipefail
           # The concurrency group runs these one at a time, so a run that was
           # in progress has written its last-run signal before this one starts.
-          # No signal, an unreadable one or a BLOCKED one means: run the cycle.
+          # No signal, an unreadable one, a BLOCKED one or files still waiting in
+          # DROP_HERE means: run the cycle.
           raw="$(rclone cat tl:99_INBOX/CURATION/COORDINATOR/E123_LAST_RUN.json --log-level ERROR 2>/dev/null || true)"
           skip="$(printf '%s' "$raw" | python3 -c '
           import datetime, json, sys
@@ -76,6 +64,7 @@ jobs:
               d = json.load(sys.stdin)
               today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
               ok = d.get("status") == "OK" and str(d.get("finished_at_utc", "")).startswith(today)
+              ok = ok and d.get("counts", {}).get("drop_remaining") == 0
           except Exception:
               ok = False
           print("true" if ok else "false")
@@ -87,6 +76,8 @@ jobs:
         if: steps.guard.outputs.skip != 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Analysed files leave DROP_HERE (Drive trash or TO_REVIEW). "plan" only counts.
+          TL_DROP_EXIT: apply
         run: |
           cd "$RUNNER_TEMP"
           python3 "$GITHUB_WORKSPACE/src/e123_cloud_cycle.py"

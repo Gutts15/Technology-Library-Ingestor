@@ -54,8 +54,32 @@ class DirRemote:
     def list_sources(self):
         drop = self.base / cycle.DROP
         return [{"path": f.relative_to(drop).as_posix(), "size": f.stat().st_size,
-                 "sha256": hashlib.sha256(f.read_bytes()).hexdigest(), "mtime": f.name}
+                 "sha256": hashlib.sha256(f.read_bytes()).hexdigest(), "mtime": f.name,
+                 "id": self._id(f)}
                 for f in sorted(drop.rglob("*")) if f.is_file()]
+
+    @staticmethod
+    def _id(path: Path) -> str:
+        return "id-" + str(path.stat().st_ino)  # like Drive: survives a move
+
+    def _ids(self, folder: Path) -> set[str]:
+        return {self._id(f) for f in folder.rglob("*") if f.is_file()}
+
+    def trashed_ids(self) -> set[str]:
+        return self._ids(self.base / ".trash")
+
+    def review_ids(self) -> set[str]:
+        return self._ids(self.base / cycle.drop_exit.REVIEW)
+
+    def _move(self, rel: str, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        (self.base / cycle.DROP / rel).rename(target)
+
+    def trash(self, rel: str) -> None:
+        self._move(rel, self.base / ".trash" / rel)
+
+    def to_review(self, rel: str, destination: str) -> None:
+        self._move(rel, self.base / destination)
 
     def download(self, rel: str, dest: Path) -> None:
         shutil.copyfile(self.base / cycle.DROP / rel, dest)
@@ -307,9 +331,10 @@ class LastRunTests(unittest.TestCase):
             self.root / PRIOR: b"canonical bytes",
         }
 
-    def run_fixture(self, root, remote, coordinator, *, api_key, report):
+    def run_fixture(self, root, remote, coordinator, *, api_key, report, reader, exits):
         self.assertEqual(root, self.root)
         self.assertIs(remote, self.remote.return_value)
+        self.assertEqual(exits, "plan")  # nothing leaves unless the workflow says so
         for path, raw in self.protected.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)

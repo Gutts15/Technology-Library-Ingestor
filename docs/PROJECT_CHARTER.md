@@ -1,6 +1,6 @@
 # Technology Library — Project Charter
 
-CHARTER_VERSION: 1.1
+CHARTER_VERSION: 1.2
 STATUS: ACTIVE  
 LAST_UPDATED: 2026-11-01
 
@@ -142,6 +142,29 @@ Silence, convenience, a local technical decision or approval of a sub-stage does
 - Formal implementation: increment Charter to 1.1 and update the contract,
   five-milestone roadmap and alignment guard together before production activation.
 - Acceptance remains NOT_RUN. This revision is not evidence of completion.
+
+## Inbox retention revision — 1.1 to 1.2
+
+- Proposed change: add the explicit retention policy that the non-negotiables above
+  require before private sources may leave the inbox. `DROP_HERE` keeps only what was
+  not analysed yet. After the outcome is final and its receipt is verified on Drive:
+  - became a note, is already known, or has nothing useful: Drive trash (recoverable
+    for 30 days, never a permanent delete);
+  - doubt, link or format the pipeline cannot open: `99_INBOX/TO_REVIEW`;
+  - technical failure: stays in `DROP_HERE`; after three days of failures, `TO_REVIEW`.
+- `TO_REVIEW` is storage for doubtful files, not a queue the owner must clear: no
+  step of the pipeline waits for it.
+- Pictures, video frames and audio are sent to the free Gemini tier, so the model
+  judges the real content instead of a damaged OCR sample. Cost stays R$ 0. Google may
+  use free-tier content to improve its products; the owner accepts that by approving
+  this revision. Photos and names of other people around an Instagram post are cut out
+  first; what cannot be cut with certainty is not sent and goes to `TO_REVIEW`.
+- Comparison: Charter 1.1 allowed deletion only under an explicit retention policy.
+  North Star, zero routine human steps, no user PC, R$ 0, public-log privacy and the
+  seven-day acceptance stay the same.
+- Owner approval provenance: requested by the owner on 2026-12-27 as the original
+  design of the inbox, and approved on the same day ("Publicar e esvaziar") after
+  reading the file list, the use of the free Gemini tier and the exit destinations.
 
 ## Definition of done
 

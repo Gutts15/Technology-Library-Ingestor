@@ -1,6 +1,6 @@
 {
   "project": "Technology Library",
-  "charter_version": "1.1",
+  "charter_version": "1.2",
   "project_status": "IN_PROGRESS",
   "core_release": "Technology-Library-Ingestor v1.0.0",
   "north_star": "Drop interesting material into the private Drive inbox and walk away; the system autonomously filters, processes, consolidates, safely promotes and indexes useful knowledge for later retrieval.",
@@ -44,6 +44,14 @@
     "change": "Replace the V1 500-input scale test with specification V1.2.0 section 7 seven-day real acceptance; preserve North Star and all hard constraints.",
     "owner_approval": "Owner-approved V1.2.0 specification (2026-10-19), explicitly reaffirmed for formal reconciliation by executive resumption request (2026-11-01).",
     "scale_test": "OUTSIDE_V1"
+  },
+  "retention_revision": {
+    "from_charter_version": "1.1",
+    "to_charter_version": "1.2",
+    "change": "DROP_HERE keeps only sources not analysed yet; analysed sources leave after a verified receipt.",
+    "exit_destinations": {"note_known_or_useless": "DRIVE_TRASH", "doubt_or_unreadable": "99_INBOX/TO_REVIEW", "technical_failure": "STAYS_IN_DROP_HERE"},
+    "permanent_deletion_allowed": false,
+    "owner_approval": "Requested by the owner on 2026-12-27 and approved on the same day (\"Publicar e esvaziar\")."
   },
   "v1_acceptance": {
     "specification_version": "1.2.0",

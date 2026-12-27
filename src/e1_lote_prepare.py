@@ -29,6 +29,10 @@ SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 LOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}/lote(?:-\d{2})?\.json$")
 INDEX_LINE = re.compile(r"^- (TECHNOLOGY|PATTERN|PIPELINE) - (.+?) \[(?:REFERENCE|TEST|DEPRECATED)\] \(\x60(00_LIBRARY/[^\x60]+\.md)\x60\)$")
 MAX_ITEMS = 20
+MAX_COMPACT_BYTES = 7000   # evidence of one item that may reach the model
+MAX_LOT_BYTES = 200 * 1024
+MAX_INDEX_ITEMS = 1000
+MAX_LOT_FILES = 10000
 
 
 class PreparationError(Exception):
@@ -74,13 +78,13 @@ class Storage:
                                                   "--recursive", "--files-only"))
             except ValueError:
                 raise PreparationError("lote_inventory_invalid") from None
-            if not isinstance(listing, list) or len(listing) > 1000:
+            if not isinstance(listing, list) or len(listing) > MAX_LOT_FILES:
                 raise PreparationError("lote_inventory_invalid")
             paths = [item.get("Path") for item in listing if isinstance(item, dict)]
         else:
             base = self.root / LOTES
             paths = [p.relative_to(base).as_posix() for p in base.glob("*/*.json")]
-        if len(paths) > 1000 or not all(isinstance(p, str) for p in paths):
+        if len(paths) > MAX_LOT_FILES or not all(isinstance(p, str) for p in paths):
             raise PreparationError("lote_inventory_invalid")
         return sorted(paths)
 
@@ -114,7 +118,7 @@ def validate_index(value: Any) -> list[dict[str, str]]:
     if not isinstance(value, dict) or value.get("schema_version") != 1 or value.get("type") != "FILE_EVIDENCE_INDEX":
         raise PreparationError("index_invalid")
     rows = value.get("items")
-    if not isinstance(rows, list) or len(rows) > 200 or value.get("active") != len(rows):
+    if not isinstance(rows, list) or len(rows) > MAX_INDEX_ITEMS or value.get("active") != len(rows):
         raise PreparationError("index_invalid")
     seen = set()
     output = []
@@ -208,8 +212,26 @@ def past_state(store: Storage) -> tuple[set[str], bool, set[str]]:
     return skip, pending, names
 
 
+SCREEN_OCR = {"ocr", "ocr_sample"}
+
+
+def clean_origin(value: Any) -> list[dict[str, str]]:
+    """Bounded private provenance of an item: file name, Drive ID, day dropped."""
+    rows = value if isinstance(value, list) else []
+    output = []
+    for row in rows[:20]:
+        if isinstance(row, dict):
+            output.append({key: " ".join(re.sub(r"[^\w .,()@+-]", "_", str(row.get(key) or "")).split())[:120]
+                           for key in ("name", "file_id", "dropped")})
+    return [row for row in output if row["name"]]
+
+
+def subject(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
 def index_matches(store: Storage, master: str, evidence: dict[str, Any]) -> list[dict]:
-    text = json.dumps(evidence, ensure_ascii=False).casefold()
+    text = f" {subject(json.dumps(evidence, ensure_ascii=False).replace(chr(92) + "n", " "))} "
     matches = []
     for line in master.splitlines():
         record = INDEX_LINE.fullmatch(line)
@@ -220,7 +242,7 @@ def index_matches(store: Storage, master: str, evidence: dict[str, Any]) -> list
             if linked is None or linked[0] == "SOURCE":
                 continue
             record_type, title, _, path = linked
-        if len(title) < 5 or title.casefold() not in text:
+        if len(title) < 5 or f" {subject(title)} " not in text:
             continue
         raw = store.read(path, max_bytes=128 * 1024).decode("utf-8")
         record_id = re.search(r"^RECORD_ID: ([0-9a-f]{20})$", raw, re.MULTILINE)
@@ -240,10 +262,10 @@ def prepare(store: Storage, day: str) -> tuple[dict | None, str | None, int]:
     prior, pending, names = past_state(store)
     if pending:
         return None, None, 0
-    index = validate_index(read_json_bytes(store.read(FILE_ROOT + "/index.json", 128 * 1024)))
+    index = validate_index(read_json_bytes(store.read(FILE_ROOT + "/index.json", 512 * 1024)))
     master = store.read(MASTER, 128 * 1024).decode("utf-8")
     selected: list[dict] = []
-    held = 0
+    held = size = 0
     for indexed in index:
         envelope = read_json_bytes(store.read(indexed["path"], 24 * 1024))
         evidence_path = "99_INBOX/READY_FOR_ANALYSIS/" + indexed["package_id"] + "/evidence-summary.json"
@@ -260,12 +282,17 @@ def prepare(store: Storage, day: str) -> tuple[dict | None, str | None, int]:
         # Only approved, compacted evidence is allowed to leave the runner in E2.
         # Source names, provider IDs and raw extraction metadata are excluded.
         compact = {"evidence": semantic.get("evidence", {})}
+        if SCREEN_OCR & set(compact["evidence"]):
+            # Old OCR of a whole screen may hold friends' names: the new reader
+            # looks at the file again, already cut, before anything is sent.
+            held += 1
+            continue
         if binding["kind"] == "link" and "public_link" in assessment["allowed_channels"]:
             link = semantic.get("link")
             url = link.get("url_without_query_or_fragment") if isinstance(link, dict) else None
             if isinstance(url, str) and url.startswith(("https://", "http://")):
                 compact["public_url"] = url
-        if len(encode(compact)) > 3000:
+        if len(encode(compact)) > MAX_COMPACT_BYTES:
             held += 1
             continue
         key = hashlib.sha256(("e1|" + indexed["package_id"] + "|" +
@@ -273,11 +300,18 @@ def prepare(store: Storage, day: str) -> tuple[dict | None, str | None, int]:
                               indexed["evidence_summary_sha256"]).encode()).hexdigest()[:20]
         if key in prior:
             continue
-        selected.append({"item_id": key, "package_id": indexed["package_id"],
+        row = {"item_id": key, "package_id": indexed["package_id"],
                          "revision_key": indexed["revision_key"], "kind": binding["kind"],
                          "evidence_sha256": indexed["evidence_summary_sha256"],
                          "evidence_assessment": assessment, "evidence_compact": compact,
-                         "matches": index_matches(store, master, compact)})
+                         "matches": index_matches(store, master, compact)}
+        origin = clean_origin(envelope.get("origin"))
+        if origin:
+            row["origin"] = origin  # provenance for the note; never sent to the model
+        size += len(encode(row))
+        if selected and size > MAX_LOT_BYTES - 4096:
+            break  # the rest waits for the next lot
+        selected.append(row)
         if len(selected) == MAX_ITEMS:
             break
     if not selected:
@@ -293,7 +327,7 @@ def prepare(store: Storage, day: str) -> tuple[dict | None, str | None, int]:
               "created_date_brt": day, "status": "PRONTO", "itens": selected,
               "items_sha256": hashlib.sha256(encode(selected)).hexdigest()}
     # E2 separately hashes the final serialized lote.json bytes.
-    if len(encode(result)) > 200 * 1024:
+    if len(encode(result)) > MAX_LOT_BYTES:
         raise PreparationError("lote_budget")
     return result, LOTES + "/" + day + "/" + filename, held
 

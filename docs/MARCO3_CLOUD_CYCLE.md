@@ -1,7 +1,7 @@
 # Marco 3 — E1 → E2 → E3 cloud cycle
 
 `src/e123_cloud_cycle.py` runs one complete cycle in GitHub Actions, reusing the
-existing engines with no change to their decision rules:
+existing engines:
 
 1. **Mirror**: bounded `rclone copy` of `00_LIBRARY`, `LOTES`, E1 receipts,
    `FILE_EVIDENCE`, `PRODUCTION_RECOVERY` and the `evidence-summary.json` files
@@ -11,17 +11,48 @@ existing engines with no change to their decision rules:
    - after a committed write, the terminal receipt is settled and the lease is released;
    - after a write that started but did not commit, the cycle stops (`recovery_required`).
 3. **E1**: lists `DROP_HERE` with Drive SHA-256 hashes and skips sources that already
-   have a receipt. It then downloads at most 20 new files, read-only, to a temp
-   directory, and runs `prepare_sources`. Sources are never moved or deleted.
+   have a receipt. It then downloads at most 20 new files to a temp directory and
+   reads them post by post (see "Reading" below).
 4. **E2**: `decide(..., apply=True)` with the real Gemini free tier (`GEMINI_API_KEY`).
 5. **E3**: `exercise_commit` for every lot that has decisions but no terminal receipt,
    using the Drive lease (`drive-lease:tl:99_INBOX/CURATION/COORDINATOR`).
+6. **Exit** (`drop_exit.py`): analysed files leave `DROP_HERE` (see "Exit" below).
+
+**Reading** (`media_prepare.py`, `media_reader.py`)
+- The free Gemini tier receives the picture itself, 8 to 16 video frames plus the
+  sound track, the audio, or the text of a long document. Short text needs no model.
+- Screenshots of the same app taken up to 30 seconds apart are pages of one post and
+  are read in one call. The model may still split them when they are different posts.
+- Black pictures and silent black videos are recognised locally, with no model call.
+- A quota, access or network failure stops the reading for this cycle and counts
+  against no file. A file that fails by itself is tried on three different days, then
+  held as `unreadable_after_retries`.
+- `screen_crop.py` cuts phone screens before anything is sent. Of an Instagram feed only
+  the post header (its public author) and its picture stay: the story tray, the previous
+  and next posts, the "liked by" row and the owner's photo are removed. This applies to
+  screenshots and to every video frame. A frame that cannot be cut with certainty is
+  dropped; a screenshot, or a recording with fewer than half of its frames certain, is
+  never sent and goes to `TO_REVIEW` (`private_strip_unsure`).
+- OCR of whole screens made by older versions is never sent either.
+- File names and Drive IDs are never sent to the model. They go into the note as
+  `SOURCE_FILE` and `SOURCE_FILE_ID`.
+
+**Exit**
+- Drive trash: became a note, already known, nothing useful (REJECT with confidence of
+  0.8 or more), empty media, and the pipeline's own `STAGE*_SYNTHETIC_*` fixtures.
+- `99_INBOX/TO_REVIEW/<KIND>`: HOLD, unsure REJECT, links, unknown or unreadable formats.
+- Stays: not analysed yet, technical failure, or a proof missing on Drive.
+- `99_INBOX/CURATION/DROP_EXITS` keeps one receipt per file: PLANNED before the move,
+  DONE only after the file was seen at its destination. An interrupted exit is finished
+  by the next cycle.
+- `TL_DROP_EXIT` is `apply` in the workflow; any other run defaults to `plan`, which
+  only counts.
 
 **Schedule** (`e123-daily-cycle.yml`)
 - 09:41 UTC (06:41 Brasília) is the main run. Reserves at 12:41 and 15:41 UTC
   (PR #42) cover runs GitHub delays or that fail.
 - A scheduled run first reads `E123_LAST_RUN.json` and skips the cycle when
-  today's (UTC) run already ended `OK`. No signal, an unreadable one or a BLOCKED
+  today's (UTC) run already ended `OK` with no file waiting (`drop_remaining` 0). No signal, an unreadable one or a BLOCKED
   one means: run. Manual dispatch always runs.
 - All runs share one concurrency group, so they never overlap.
 
@@ -36,7 +67,7 @@ existing engines with no change to their decision rules:
 - Uses real Drive and real Gemini on a random synthetic prefix
   `99_INBOX/CANDIDATES/E123_CYCLE_PROOF/<random>`.
 - Runs two cycles, each in a fresh mirror.
-- Checks: settlement, idempotency, lease FREE, sources untouched.
+- Checks: settlement, idempotency, lease FREE, the picture was really read, analysed files left the inbox.
 - On PASS it purges that prefix only.
 
 **Deterministic coverage** (`tests/test_e123_cloud_cycle.py`)
@@ -52,15 +83,16 @@ existing engines with no change to their decision rules:
   block. A CREATE never keeps a model-written value; an UPDATE keeps an
   existing non-empty value such as `validado_por: André`.
 
-**Reanalysis of unparseable Gemini answers**
-- When an item's Gemini answer cannot be parsed (`model_response_invalid`), E2
-  writes HOLD `MODEL_UNCERTAIN` with confidence 0, as before. It also writes an
+**Reanalysis of unusable Gemini answers**
+- A refused answer (broken contract, quote not found, title already taken) gets one
+  corrected try in the same cycle. Records are rehearsed against E3 before they are
+  stored, so one bad record cannot block its lot. When the second answer is also
+  unusable, or cannot be parsed, E2 writes HOLD `MODEL_UNCERTAIN` with confidence 0, as before. It also writes an
   immutable `reanalise*.json` next to the decisions. That file lists those items
   and is bound to the lot and decision hashes.
 - E1 puts such an item in a later lot again once that lot is settled, at most
   twice (`REANALYSIS_LIMIT` in `e3_lote_state.py`). After that, its HOLD is final.
-- Other HOLDs (weak evidence, contract breaks, truncated answers) are never
-  reanalysed. If the `reanalise` file is lost, the items simply stay HOLD.
+- A HOLD that the model itself chose is final: the file goes to `TO_REVIEW`. If the `reanalise` file is lost, the items simply stay HOLD.
 
 **Changes after Marco 3**
 - PR #42: reserve schedules with the already-OK guard.

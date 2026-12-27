@@ -85,11 +85,11 @@ class SyntheticMediaDispositionIntegration(unittest.TestCase):
         samples = (
             ("text", {"samples": ["Synthetic tool supports bounded jobs."]}, {}),
             ("document", {"samples": ["Synthetic tool supports bounded jobs."]}, {}),
-            ("image", {"ocr_sample": "Synthetic tool supports bounded jobs."}, {}),
+            ("image", {"reading": {"visible_text": ["Synthetic tool supports bounded jobs."]}}, {}),
             ("spreadsheet", {"row_samples": [["Synthetic tool", "bounded jobs"]]}, {}),
             ("audio", {"speech": [{"text": "Synthetic tool supports bounded jobs."}]},
              {"transcript": {"signal": "high"}}),
-            ("video", {"ocr": [{"text": "Synthetic tool supports bounded jobs."}]}, {}),
+            ("video", {"reading": {"visible_text": ["Synthetic tool supports bounded jobs."]}}, {}),
             ("link", {"samples": ["Synthetic tool supports bounded jobs."]}, {}),
         )
         for kind, evidence, quality in samples:
