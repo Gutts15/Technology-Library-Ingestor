@@ -29,13 +29,17 @@ class AlignmentAcceptanceTests(unittest.TestCase):
         return validate(self.root)
 
     def test_current_metadata_is_aligned_without_claiming_acceptance(self):
-        self.assertEqual(self.contract["charter_version"], "1.1")
+        self.assertEqual(self.contract["charter_version"], "1.2")
         self.assertEqual(self.contract["black_box_acceptance_status"], "NOT_RUN")
         self.assertEqual(self.check(), [])
 
     def test_removed_scale_requirement_needs_explicit_approved_revision(self):
         self.contract["scope_revision"]["owner_approval"] = ""
         self.assertIn("scope_revision_owner_approval_missing", self.check())
+
+    def test_inbox_retention_never_allows_permanent_deletion(self):
+        self.contract["retention_revision"]["permanent_deletion_allowed"] = True
+        self.assertIn("retention_revision_invalid", self.check())
 
     def test_every_original_operational_case_remains_required(self):
         for case in self.contract["v1_acceptance"]["required_cases"][:]:

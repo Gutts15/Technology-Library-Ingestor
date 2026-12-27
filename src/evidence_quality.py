@@ -22,6 +22,11 @@ def has_text(channel: str, value: Any) -> bool:
     def nonempty(text: Any) -> bool:
         return isinstance(text, str) and bool(text.strip())
 
+    if channel == "reading":  # what the multimodal reader saw and heard
+        return isinstance(value, dict) and any(
+            nonempty(value.get(key)) or (isinstance(value.get(key), list) and any(
+                nonempty(item) for item in value[key]))
+            for key in ("about", "visible_text", "speech", "details"))
     if channel == "ocr_sample":
         return nonempty(value)
     if not isinstance(value, list):
@@ -49,7 +54,7 @@ def assess_evidence(kind: str, semantic: dict[str, Any]) -> dict[str, Any]:
     allowed: list[str] = []
     blocked: list[str] = []
     reasons: list[str] = []
-    for channel in TEXT_CHANNELS.get(kind, ()):
+    for channel in (*TEXT_CHANNELS.get(kind, ()), "reading"):
         if not has_text(channel, evidence.get(channel)):
             continue
         if channel == "speech" and (

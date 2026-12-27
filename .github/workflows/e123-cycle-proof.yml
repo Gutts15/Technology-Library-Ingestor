@@ -9,6 +9,9 @@ on:
       - 'src/e123_cloud_cycle.py'
       - 'src/e123_cycle_proof.py'
       - 'src/e2_gemini_decide.py'
+      - 'src/media_reader.py'
+      - 'src/media_prepare.py'
+      - 'src/drop_exit.py'
 
 permissions:
   contents: read
@@ -38,7 +41,7 @@ jobs:
           grep " rclone-$v-linux-amd64.deb\$" SHA256SUMS | sha256sum -c - >/dev/null
           sudo dpkg -i "rclone-$v-linux-amd64.deb" >/dev/null
           sudo apt-get update -qq >/dev/null 2>&1
-          sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-por poppler-utils >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core poppler-utils >/dev/null 2>&1
 
       - name: Configure Drive client
         env:

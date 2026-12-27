@@ -1,5 +1,8 @@
 # E2 Gemini decision preparation: isolated draft
 
+> Historical design note. Today's behaviour (reading, corrected try, rehearsal, CREATE next to
+> related records, 7 KB per item) is described in `MARCO3_CLOUD_CYCLE.md`.
+
 This module implements the decision-file boundary of the approved Technology Library V1.2.0 architecture. It is not scheduled, not deployed, and does not activate the private inbox.
 
 ## Operational contract

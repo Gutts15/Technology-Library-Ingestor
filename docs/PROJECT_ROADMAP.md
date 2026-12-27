@@ -1,6 +1,6 @@
 # Technology Library — Public Roadmap
 
-CHARTER_VERSION: 1.1
+CHARTER_VERSION: 1.2
 PROJECT_STATUS: IN_PROGRESS
 
 The public repository holds reusable automation code only. The private Drive
@@ -9,6 +9,7 @@ The North Star remains automatic inbox-to-canonical knowledge and routed retriev
 with recovery, privacy, no routine human approvals, no user PC and R$0 additional
 mandatory recurring cost. Charter 1.1 records the owner-approved acceptance revision;
 the 500-item scale test is outside V1. No acceptance result is implied by that revision.
+Charter 1.2 adds the retention policy that lets analysed files leave `DROP_HERE`.
 
 ## Five approved milestones
 
@@ -69,3 +70,8 @@ This note records how the cycle runs today. It is not an acceptance result.
 - An item held only because Gemini's answer could not be parsed
   (`model_response_invalid`) is reanalysed in a later cycle, at most twice; after
   that its HOLD is final. See `MARCO3_CLOUD_CYCLE.md`.
+- Charter 1.2 change: the model reads the real pictures, video frames and audio;
+  screenshots of one post are read together; a refused model answer gets one corrected
+  try; analysed files leave `DROP_HERE` (Drive trash or `99_INBOX/TO_REVIEW`). A
+  scheduled run is skipped only when today's cycle ended `OK` and no file is waiting.
+  Every current source is read once more by the new reader. See `MARCO3_CLOUD_CYCLE.md`.

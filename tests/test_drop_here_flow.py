@@ -1,0 +1,360 @@
+"""DROP_HERE becomes knowledge and empties itself, end to end over a fake Drive.
+
+Real decoders (ffmpeg) and real engines; only the two model calls are stand-ins.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import candidate_production_coordinator as coord  # noqa: E402
+import drop_exit  # noqa: E402
+import e123_cloud_cycle as cycle  # noqa: E402
+import e2_gemini_decide as e2  # noqa: E402
+import media_reader  # noqa: E402
+from library_index_build import planned_indexes, validate_record  # noqa: E402
+from test_e123_cloud_cycle import COORD, PRIOR, DirRemote  # noqa: E402
+
+CREATE_ROUTE = "SOURCES/AI_AGENTS"
+
+
+def ff(*args: str) -> None:
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *args], check=True)
+
+
+def picture(path: Path, color: str = "testsrc") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    source = "color=c=black:s=320x480" if color == "black" else "testsrc=s=320x480:d=9"
+    ff("-ss", color if color.isdigit() else "0", "-f", "lavfi", "-i", source, "-frames:v", "1", str(path))
+
+
+def decision(item, acao, motivo=None, confianca=0.9, **fields):
+    row = {"item_id": item["item_id"], "acao": acao, "motivo": motivo, "confianca": confianca,
+           "record_type": None, "route": None, "target_record_id": None, "record_markdown": None,
+           "claims": []}
+    return {"decisoes": [{**row, **fields}]}
+
+
+def create(item, title, quote, route=CREATE_ROUTE, record_type="SOURCE"):
+    return decision(item, "CREATE", record_type=record_type, route=route,
+                    record_markdown=f"TITLE: {title}\n# {title}\n\n## SUMMARY\nResumo do post.\n",
+                    claims=[{"text": "Fato do post", "evidence_quote": quote}])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
+class DropHereFlowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name)
+        self.drive = DirRemote(self.tmp / "drive")
+        baseline = ("RECORD_ID: 0123456789abcdef0123\nTYPE: TECHNOLOGY\nSTATUS: REFERENCE\n"
+                    "DOMAIN: 02_WEB_DEVELOPMENT\nCATEGORY: UI_COMPONENTS\nTITLE: Prior Tool\n"
+                    "# Prior Tool\n\n## SUMMARY\nPrior Tool retains existing knowledge.\n").encode()
+        for rel, raw in {PRIOR: baseline, **planned_indexes([validate_record(PRIOR, baseline)])}.items():
+            self.drive.write(rel, raw)
+        saved = coord._drive_ops
+        self.addCleanup(setattr, coord, "_drive_ops", saved)
+        coord._drive_ops = self.drive
+        self.drop = self.drive.base / cycle.DROP
+        self.drop.mkdir(parents=True)
+        self.enterContext(patch.object(e2, "MIN_CALL_GAP_SECONDS", 0))
+        self.runs = 0
+        self.seen: list = []        # what the reader received
+        self.answers = lambda parts, count: [([*range(1, count + 1)], self.reading("Ferramenta Alfa"))]
+        self.decide = lambda item: create(item, "Alfa para agentes", "Ferramenta Alfa faz agentes")
+
+    @staticmethod
+    def reading(name: str) -> dict:
+        return {"about": f"Post mostra {name}.", "visible_text": [f"{name} faz agentes", "Passo 1: instalar"]}
+
+    def run_cycle(self, day: str, *, exits: str = "apply") -> dict:
+        self.runs += 1
+
+        def reader(parts, count):
+            self.seen.append((count, parts))
+            return self.answers(parts, count)
+
+        with patch.object(e2, "ask_gemini", side_effect=lambda item, key, timeout=60: self.decide(item)):
+            return cycle.run_cycle(self.tmp / f"m{self.runs}", self.drive, COORD, day=day,
+                                   api_key="test", reader=reader, exits=exits)
+
+    def left(self) -> list[str]:
+        return sorted(p.name for p in self.drop.rglob("*") if p.is_file())
+
+    def trash(self) -> list[str]:
+        return sorted(p.name for p in (self.drive.base / ".trash").rglob("*") if p.is_file())
+
+    def review(self) -> list[Path]:
+        return sorted(p for p in (self.drive.base / drop_exit.REVIEW).rglob("*") if p.is_file())
+
+    def notes(self) -> list[Path]:
+        return [p for p in (self.drive.base / "00_LIBRARY").rglob("*.md")
+                if b"\nSOURCE_FILE_ID: " in p.read_bytes()]
+
+    def receipts(self) -> list[dict]:
+        return [json.loads(p.read_bytes()) for p in (self.drive.base / drop_exit.EXITS).glob("*.json")]
+
+    def test_carousel_is_read_together_becomes_one_note_and_leaves(self) -> None:
+        for second in (6, 12, 18):
+            picture(self.drop / f"Screenshot_20261124_0936{second:02d}_Instagram.jpg", str(second // 6))
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual([count for count, _ in self.seen], [3])
+        images = [p for p in self.seen[0][1] if p.get("mime") == "image/jpeg"]
+        self.assertEqual(len(images), 3)
+        self.assertTrue(all(p["data"].startswith(b"\xff\xd8") for p in images))  # the real picture
+        self.assertEqual((r["records_created"], r["exit_trash"], r["exit_unconfirmed"], r["drop_remaining"]),
+                         (1, 3, 0, 0))
+        self.assertEqual(self.left(), [])
+        self.assertEqual(len(self.trash()), 3)
+        note = self.notes()[0]
+        self.assertIn("00_LIBRARY/SOURCES/", note.as_posix())
+        self.assertIn(b"Screenshot_20261124_093606_Instagram.jpg", note.read_bytes())
+        self.assertEqual({x["state"] for x in self.receipts()}, {"DONE"})
+        r2 = self.run_cycle("2026-12-29")
+        self.assertEqual((r2["drop_files"], r2["e2_decisions"], r2["exit_trash"], len(self.seen)), (0, 0, 0, 1))
+
+    def test_screenshots_far_apart_or_of_other_apps_are_separate_posts(self) -> None:
+        rows = [{"path": p, "sha256": str(i), "mtime": "2026-11-24T00:00:00Z"} for i, p in enumerate(
+            ["Screenshot_20261124_093606_Instagram.jpg", "Screenshot_20261124_093630_Instagram.jpg",
+             "Screenshot_20261124_093640_YouTube.jpg", "Screenshot_20261124_101010_Instagram.jpg", "foto.jpg"])]
+        self.assertEqual(sorted(len(g) for g in cycle.group_posts(rows, {})), [1, 1, 1, 2])
+        self.assertEqual(max(len(g) for g in cycle.group_posts(rows, {"0": 1})), 1)  # failed once: alone
+
+    def test_cycle_limit_never_cuts_a_post(self) -> None:
+        for i in range(18):
+            (self.drop / f"A{i:02d}.txt").write_text(f"Nota pessoal sem utilidade número {i} de hoje.\n")
+        for second in (6, 12, 18):
+            picture(self.drop / f"Screenshot_20261124_0936{second:02d}_Instagram.jpg", str(second // 6))
+        self.decide = lambda item: decision(item, "REJECT", "IRRELEVANT")
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["e1_extracted"], r["drop_remaining"], self.seen), (18, 3, []))
+        self.assertEqual((self.run_cycle("2026-12-28")["drop_remaining"], [c for c, _ in self.seen]), (0, [3]))
+        self.assertEqual(self.left(), [])
+
+    def test_black_picture_and_silent_video_leave_without_any_model_call(self) -> None:
+        picture(self.drop / "preta.png", "black")
+        ff("-f", "lavfi", "-i", "color=c=black:s=320x240:d=2:r=5", "-f", "lavfi", "-i",
+           "anullsrc=r=16000:cl=mono", "-shortest", str(self.drop / "preto.mp4"))
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((self.seen, r["e2_decisions"], r["exit_trash"]), ([], 0, 2))
+        self.assertEqual((self.left(), self.trash()), ([], ["preta.png", "preto.mp4"]))
+
+    def test_video_reaches_the_reader_with_frames_and_sound(self) -> None:
+        ff("-f", "lavfi", "-i", "mandelbrot=s=320x240:r=10,trim=duration=6,negate=enable='gt(t,3)'", "-f", "lavfi", "-i", "sine=440:d=6",
+           "-shortest", str(self.drop / "reel.mp4"))
+        r = self.run_cycle("2026-12-28")
+        mimes = [p["mime"] for p in self.seen[0][1] if "mime" in p]
+        self.assertGreaterEqual(mimes.count("image/jpeg"), 2)
+        self.assertEqual(mimes.count("audio/mp3"), 1)
+        self.assertEqual((r["records_created"], self.left()), (1, []))
+
+    def test_text_too_big_for_one_item_is_read_by_the_model(self) -> None:
+        (self.drop / "lista.txt").write_text("a b\n" * 1200)  # few bytes, many lines
+        self.run_cycle("2026-12-28")
+        self.assertEqual((len(self.seen), self.left()), (1, []))
+
+    def test_audio_reaches_the_reader(self) -> None:
+        ff("-f", "lavfi", "-i", "sine=440:d=3", str(self.drop / "nota.m4a"))
+        self.run_cycle("2026-12-28")
+        self.assertEqual([p["mime"] for p in self.seen[0][1] if "mime" in p], ["audio/mp3"])
+        self.assertEqual(self.left(), [])
+
+    def test_useless_goes_to_trash_and_doubt_goes_to_review(self) -> None:
+        (self.drop / "compras.txt").write_text("Lista de compras: leite, ovos e pão amanhã cedo.\n")
+        (self.drop / "duvida.txt").write_text("Talvez exista um truque de duvida com a impressora.\n")
+        self.decide = lambda item: (decision(item, "HOLD", "WEAK_EVIDENCE") if "duvida" in json.dumps(item)
+                                    else decision(item, "REJECT", "IRRELEVANT"))
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["exit_trash"], r["exit_review"], self.left()), (1, 1, []))
+        self.assertEqual(self.trash(), ["compras.txt"])
+        self.assertEqual(self.review()[0].parent.name, "TEXT")
+        self.assertTrue(self.review()[0].name.startswith("duvida__"))
+
+    def test_unsure_reject_is_never_trashed(self) -> None:
+        (self.drop / "a.txt").write_text("Texto que talvez não sirva para nada mesmo.\n")
+        self.decide = lambda item: decision(item, "REJECT", "IRRELEVANT", confianca=0.5)
+        self.run_cycle("2026-12-28")
+        self.assertEqual((self.trash(), len(self.review())), ([], 1))
+
+    def test_service_down_leaves_everything_waiting_and_uncounted(self) -> None:
+        picture(self.drop / "a.jpg", "1")
+
+        def down(parts, count):
+            raise media_reader.ReaderError("model_quota_blocked")
+
+        good, self.answers = self.answers, down
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["drop_remaining"], r["exit_trash"], self.left()), (1, 0, ["a.jpg"]))
+        self.assertFalse((self.drive.base / cycle.e1_source_prepare.ATTEMPTS).exists())
+        self.answers = good
+        self.assertEqual(self.run_cycle("2026-12-28")["records_created"], 1)
+        self.assertEqual(self.left(), [])
+
+    def test_broken_file_stays_for_retry_then_goes_to_review(self) -> None:
+        (self.drop / "quebrada.jpg").write_bytes(b"not a picture at all" * 50)
+        picture(self.drop / "boa.jpg", "1")
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((self.left(), r["e1_failed"], r["drop_remaining"]), (["quebrada.jpg"], 1, 1))
+        self.run_cycle("2026-12-28")  # same day: not counted twice
+        self.run_cycle("2026-12-29")
+        self.assertEqual(self.left(), ["quebrada.jpg"])
+        self.run_cycle("2026-12-30")
+        self.assertEqual((self.left(), len(self.review())), ([], 1))
+
+    def test_unusable_model_answer_keeps_the_file_until_it_is_decided(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        good = self.decide
+        self.decide = lambda item: {"decisoes": []}
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["action_hold"], self.left()), (1, ["a.txt"]))
+        self.decide = good
+        r = self.run_cycle("2026-12-29")
+        self.assertEqual((r["records_created"], self.left()), (1, []))
+
+    def test_refused_answer_is_corrected_in_the_same_cycle(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        good, asked = self.decide, []
+
+        def ask(item):
+            asked.append(item.get("repair"))
+            return good(item) if item.get("repair") else create(item, "Alfa", "frase que não está lá")
+
+        self.decide = ask
+        self.assertEqual(self.run_cycle("2026-12-28")["records_created"], 1)
+        self.assertEqual(asked, [None, "claim_not_grounded"])
+
+    def test_title_already_in_library_never_blocks_the_lot(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        (self.drop / "b.txt").write_text("Ferramenta Beta faz agentes de IA em Rust.\n")
+
+        def ask(item):
+            beta = "Beta" in json.dumps(item["evidence_compact"])
+            title = "Mesmo titulo" if not item.get("repair") else "Titulo proprio da Beta"
+            return create(item, title, f"Ferramenta {'Beta' if beta else 'Alfa'} faz agentes")
+
+        self.decide = ask
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["records_created"], r["e3"], self.left()), (2, {"COMMITTED_RELEASED": 1}, []))
+
+    def test_missing_place_is_created(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        self.decide = lambda item: create(item, "Alfa", "Ferramenta Alfa faz agentes",
+                                          route="12_novo tema/Ideias de app", record_type="PATTERN")
+        self.run_cycle("2026-12-28")
+        self.assertIn("00_LIBRARY/12_NOVO_TEMA/IDEIAS_DE_APP/", self.notes()[0].as_posix())
+        self.assertIn(b"12_NOVO_TEMA", (self.drive.base / "00_LIBRARY/MASTER_INDEX.md").read_bytes())
+
+    def test_plan_mode_only_counts(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        r = self.run_cycle("2026-12-28", exits="plan")
+        self.assertEqual((r["exit_trash"], self.left(), self.receipts()), (1, ["a.txt"], []))
+        self.assertEqual(self.run_cycle("2026-12-29")["exit_trash"], 1)
+        self.assertEqual(self.left(), [])
+
+    def test_interrupted_exit_is_finished_and_not_repeated(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        real = drop_exit.confirm
+        with patch.object(drop_exit, "confirm", side_effect=[0, cycle.UncertainRemote()]):
+            with self.assertRaises(cycle.UncertainRemote):
+                self.run_cycle("2026-12-28")
+        self.assertIs(drop_exit.confirm, real)
+        self.assertEqual((self.left(), [x["state"] for x in self.receipts()]), ([], ["PLANNED"]))
+        self.run_cycle("2026-12-29")
+        self.assertEqual([x["state"] for x in self.receipts()], ["DONE"])
+
+    def test_nothing_leaves_when_the_receipt_is_not_on_drive(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        with patch.object(drop_exit, "proven", return_value=False):
+            r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["exit_unconfirmed"], self.left()), (1, ["a.txt"]))
+
+    def test_move_that_drive_did_not_do_is_not_marked_done(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        with patch.object(self.drive, "trash"):
+            r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["exit_unconfirmed"], self.left()), (1, ["a.txt"]))
+        self.assertEqual([x["state"] for x in self.receipts()], ["PLANNED"])
+        self.run_cycle("2026-12-29")
+        self.assertEqual((self.left(), [x["state"] for x in self.receipts()]), ([], ["DONE"]))
+
+    def test_same_picture_dropped_again_leaves_without_new_analysis(self) -> None:
+        picture(self.drop / "a.jpg", "1")
+        self.run_cycle("2026-12-28")
+        shutil.copyfile(self.drive.base / ".trash/a.jpg", self.drop / "copia.jpg")
+        r = self.run_cycle("2026-12-29")
+        self.assertEqual((len(self.seen), r["records_created"], self.left()), (1, 0, []))
+
+    def test_only_the_pipelines_own_fixtures_are_treated_as_tests(self) -> None:
+        (self.drop / "STAGE20_SYNTHETIC_20260925_ALFA.txt").write_text("synthetic stage fixture\n")
+        (self.drop / "STAGE20_SYNTHETIC_20260925_BETA.txt").write_text("Ferramenta Alfa faz agentes aqui\n")
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["e2_decisions"], self.left()), (1, []))  # the second one was really judged
+
+    def test_link_and_unknown_format_go_to_review(self) -> None:
+        (self.drop / "site.url").write_text("[InternetShortcut]\nURL=https://example.com/\n")
+        (self.drop / "coisa.xyz").write_bytes(b"\x00\x01binario")
+        self.run_cycle("2026-12-28")
+        self.assertEqual((self.left(), self.trash()), ([], []))
+        self.assertEqual({p.parent.name for p in self.review()}, {"LINKS", "OTHER"})
+
+    def test_origin_never_reaches_the_model(self) -> None:
+        (self.drop / "nome-secreto.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        good, prompts = self.decide, []
+
+        def ask(item):
+            prompts.append(json.dumps(e2.build_prompt(item)))
+            return good(item)
+
+        self.decide = ask
+        self.run_cycle("2026-12-28")
+        self.assertNotIn("nome-secreto", prompts[0])
+        self.assertIn(b"nome-secreto.txt", self.notes()[0].read_bytes())
+
+
+class ReaderAnswerTests(unittest.TestCase):
+    POST = {"items": [1], "empty": False, "about": "Mostra algo.", "visible_text": ["texto"]}
+
+    def test_every_input_must_appear_exactly_once(self) -> None:
+        two = [dict(self.POST), dict(self.POST, items=[2])]
+        self.assertEqual([i for i, _ in media_reader.validate({"posts": two}, 2)], [[1], [2]])
+        with self.assertRaisesRegex(media_reader.ReaderError, "model_grouping_invalid"):
+            media_reader.validate({"posts": [dict(self.POST), dict(self.POST)]}, 2)
+
+    def test_empty_needs_an_explicit_statement(self) -> None:
+        self.assertEqual(media_reader.validate({"posts": [{"items": [1], "empty": True}]}, 1), [([1], {})])
+        for bad in ({}, {"posts": []}, {"posts": [{"items": [1], "empty": False}]}, {"posts": [{"items": [1]}]}):
+            with self.subTest(bad=bad), self.assertRaises(media_reader.ReaderError):
+                media_reader.validate(bad, 1)
+
+    def test_long_reading_is_bounded(self) -> None:
+        post = dict(self.POST, speech="palavra " * 3000, visible_text=["x" * 1500] * 60)
+        got = media_reader.validate({"posts": [post]}, 1)[0][1]
+        self.assertLessEqual(len(media_reader.encode(got)), media_reader.MAX_READING_BYTES)
+        self.assertTrue(got["about"] and got["speech"] and got["visible_text"])
+
+    def test_request_stays_under_the_provider_limit(self) -> None:
+        with self.assertRaisesRegex(media_reader.ReaderError, "media_request_oversize"):
+            media_reader.build_payload([{"mime": "image/jpeg", "data": b"0" * (media_reader.MAX_MEDIA_BYTES + 1)}])
+
+
+class RemoteCommandTests(unittest.TestCase):
+    def test_trash_is_explicit_and_never_permanent(self) -> None:
+        remote = object.__new__(cycle.RcloneRemote)
+        remote.base, calls = "tl:", []
+        remote._run = lambda args, **kw: calls.append(args)
+        remote.trash("a b.jpg")
+        self.assertEqual(calls, [["deletefile", "tl:" + cycle.DROP + "/a b.jpg", "--drive-use-trash=true"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

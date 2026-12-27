@@ -8,10 +8,16 @@ How it runs (GitHub Actions, no PC):
   1. Pull a bounded private mirror (00_LIBRARY, LOTES, receipts, evidence,
      recovery journals) into a temp dir OUTSIDE the git checkout.
   2. Recovery first: if the Drive lease is ACTIVE, settle or stop.
-  3. Download up to 20 new DROP_HERE files (read-only, never moved/deleted).
+  3. Download up to 20 new DROP_HERE files. The multimodal reader (Gemini free
+     tier) sees pictures and video frames, hears audio and reads the
+     screenshots of one post together.
   4. Run E1/E2/E3 locally; every durable write the engines make is shipped to
      Drive synchronously and read back byte for byte. Any uncertain remote
      write stops the cycle (exit 75) WITHOUT retry, rollback or lease release.
+
+  5. Exit (drop_exit): a source whose outcome is final and proven on Drive
+     leaves DROP_HERE for the Drive trash, or for TO_REVIEW when in doubt.
+     Anything not analysed yet, or that failed, stays.
 
 Single writer: workflow concurrency group + private Drive lease (Marco 2).
 Logs carry counts only: no file names, IDs, paths or content.
@@ -21,13 +27,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import drop_exit
 import e1_lote_prepare
 import e1_source_prepare
 import e3_commit_fixture
@@ -47,6 +56,8 @@ MIRROR_FILTER = [
     "+ /" + e1_source_prepare.RECEIPTS + "/**",
     "+ /" + FILE_ROOT + "/**",
     "+ /99_INBOX/CANDIDATES/PRODUCTION_RECOVERY/**",
+    "+ /" + e1_source_prepare.ATTEMPTS + "/**",
+    "+ /" + drop_exit.EXITS + "/**",
     "+ /99_INBOX/READY_FOR_ANALYSIS/*/evidence-summary.json",
     "- **",
 ]
@@ -55,6 +66,12 @@ LOCAL_ONLY = {e1_source_prepare.MARKER, e3_recovery_fixture.MARKER}
 MAX_LISTING = 2000
 MAX_FILE = 16 * 1024 * 1024
 EXIT_UNCERTAIN = 75
+READ_SECONDS = 35 * 60      # time for reading new sources in one cycle
+MAX_SERVICE_FAILURES = 2    # then the reader rests until the next cycle
+SCREENSHOT = re.compile(r"(?i)^screenshot[_-](\d{8})[_-](\d{6})(?:[_-](.+))?\.(?:jpe?g|png|webp)$")
+SAME_POST_SECONDS = 30
+# Files this pipeline itself left in the inbox while it was being built.
+OWN_FIXTURE = re.compile(r"^STAGE\d+_SYNTHETIC_\d{8}_[A-Z]+\.txt$")
 
 
 class CycleError(Exception):
@@ -95,9 +112,9 @@ class RcloneRemote:
         if got.returncode != 0:
             raise CycleError("mirror_pull_failed")
 
-    def list_sources(self) -> list[dict[str, Any]]:
-        got = self._run(["lsjson", self.base + DROP, "--recursive", "--files-only",
-                         "--hash", "--hash-type", "sha256", "--drive-skip-gdocs"])
+    def _list(self, relative: str, *flags: str) -> list[dict[str, Any]]:
+        got = self._run(["lsjson", self.base + relative, "--recursive", "--files-only",
+                         "--drive-skip-gdocs", *flags])
         if got.returncode == 3:
             return []
         if got.returncode != 0:
@@ -108,6 +125,27 @@ class RcloneRemote:
             raise CycleError("drop_listing_invalid") from None
         if not isinstance(rows, list) or len(rows) > MAX_LISTING:
             raise CycleError("drop_listing_invalid")
+        return rows
+
+    def trashed_ids(self) -> set[str]:
+        return {r["ID"] for r in self._list(DROP, "--drive-trashed-only")
+                if isinstance(r, dict) and isinstance(r.get("ID"), str)}
+
+    def review_ids(self) -> set[str]:
+        return {r["ID"] for r in self._list(drop_exit.REVIEW)
+                if isinstance(r, dict) and isinstance(r.get("ID"), str)}
+
+    def trash(self, relative: str) -> None:
+        # Explicit flag: a config file can never turn this into a permanent delete.
+        self._run(["deletefile", self.base + DROP + "/" + relative, "--drive-use-trash=true"])
+
+    def to_review(self, relative: str, destination: str) -> None:
+        # Server-side rename: the file keeps its Drive ID and its bytes.
+        self._run(["moveto", self.base + DROP + "/" + relative, self.base + destination,
+                   "--ignore-existing", "--stats", "0"], timeout=300)
+
+    def list_sources(self) -> list[dict[str, Any]]:
+        rows = self._list(DROP, "--hash", "--hash-type", "sha256")
         out = []
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("Path"), str):
@@ -115,6 +153,7 @@ class RcloneRemote:
             sha = (row.get("Hashes") or {}).get("sha256")
             out.append({"path": row["Path"], "size": row.get("Size", -1),
                         "sha256": sha if isinstance(sha, str) else None,
+                        "id": row.get("ID") if isinstance(row.get("ID"), str) else None,
                         "mtime": str(row.get("ModTime", ""))})
         return out
 
@@ -262,7 +301,7 @@ def recover_first(root: Path, coordinator: str) -> str:
         raise CycleError("recovery_required") from None
 
 
-def select_sources(remote: Any, known: set[str], limit: int) -> tuple[list[dict], dict[str, int]]:
+def select_sources(remote: Any, known: set[str], limit: int | None) -> tuple[list[dict], dict[str, int]]:
     rows = remote.list_sources()
     stats = {"drop_files": len(rows), "drop_new": 0, "drop_oversize": 0, "drop_no_hash": 0}
     fresh = []
@@ -282,7 +321,76 @@ def select_sources(remote: Any, known: set[str], limit: int) -> tuple[list[dict]
         if row["sha256"] not in seen:
             seen.add(row["sha256"])
             unique.append(row)
+    stats["drop_unique"] = len(unique)
     return unique[:limit], stats
+
+
+def group_posts(rows: list[dict], tried: dict[str, int]) -> list[list[dict]]:
+    """Screenshots of the same app taken within seconds are pages of one post.
+
+    A file that already failed once is read alone, so one bad picture cannot
+    hold back the others.
+    """
+    groups: list[list[dict]] = []
+    last: tuple[str, datetime] | None = None
+    def order(row):
+        match = SCREENSHOT.match(row["path"].rsplit("/", 1)[-1])
+        return (row["mtime"][:10], match[1] + match[2] if match else "", row["mtime"], row["sha256"])
+    for row in sorted(rows, key=order):
+        match = SCREENSHOT.match(row["path"].rsplit("/", 1)[-1])
+        stamp = None
+        if match and not tried.get(row["sha256"]):
+            try:
+                stamp = ((match[3] or "").casefold(), datetime.strptime(match[1] + match[2], "%Y%m%d%H%M%S"))
+            except ValueError:
+                stamp = None
+        if (stamp and last and groups and stamp[0] == last[0] and len(groups[-1]) < e1_source_prepare.MAX_SOURCES
+                and 0 <= (stamp[1] - last[1]).total_seconds() <= SAME_POST_SECONDS):
+            groups[-1].append(row)
+        else:
+            groups.append([row])
+        last = stamp
+    return groups
+
+
+def read_each(root: Path, remote: Any, chosen: list[dict], day: str, reader: Any) -> dict[str, int]:
+    """Read new sources post by post; what fails stays in DROP_HERE for later."""
+    from media_reader import ReaderError
+    totals = {"extracted": 0, "duplicates": 0, "held": 0, "lotes_written": 0, "failed": 0,
+              "posts": 0, "service_failures": 0}
+    deadline = time.monotonic() + READ_SECONDS
+    started = 0
+    for group in group_posts(chosen, e1_source_prepare.attempts(root)):
+        # Whole posts only: a post is never cut by the cycle limit.
+        if started + len(group) > e1_source_prepare.MAX_SOURCES:
+            break
+        started += len(group)
+        if time.monotonic() >= deadline or totals["service_failures"] >= MAX_SERVICE_FAILURES:
+            break
+        with tempfile.TemporaryDirectory(prefix="tl-sources-") as temp:
+            paths, origins, fixtures = [], {}, set()
+            for index, row in enumerate(group):
+                name = row["path"].rsplit("/", 1)[-1]
+                local = Path(temp) / f"{index:02d}{Path(name).suffix.lower()[:12]}"
+                remote.download(row["path"], local)
+                if e1_source_prepare.source_checksum(local) != row["sha256"]:
+                    raise CycleError("source_changed_during_download")
+                paths.append(local)
+                origins[row["sha256"]] = {"name": name, "file_id": row.get("id") or "",
+                                          "dropped": row["mtime"][:10]}
+                if OWN_FIXTURE.match(name) and row["size"] < 1024 and b"synthetic" in local.read_bytes().lower():
+                    fixtures.add(row["sha256"])
+            try:
+                got = e1_source_prepare.read_group(root, paths, day, reader, origins, fixtures=fixtures,
+                                                  budget_seconds=600)
+            except ReaderError:
+                totals["service_failures"] += 1
+                continue
+        totals["posts"] += 1
+        for key in ("extracted", "held", "failed"):
+            totals[key] += got.get(key, 0)
+    totals["lotes_written"] = e1_source_prepare.prepare_sources(root, [], day)["lotes_written"]
+    return totals
 
 
 def _whisper_model() -> Path | None:
@@ -314,12 +422,15 @@ def extract_each(root: Path, paths: list[Path], day: str) -> dict[str, int]:
 
 def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = None,
               api_key: str | None = None, responses: Any = None,
-              pull: bool = True, report: dict[str, Any] | None = None) -> dict[str, Any]:
+              pull: bool = True, report: dict[str, Any] | None = None,
+              reader: Any = None, exits: str = "off") -> dict[str, Any]:
     """One E1->E2->E3 cycle. `root` must be an empty dir outside any git checkout."""
     from e2_gemini_decide import DecisionStore, decide
 
     if not coordinator.startswith("drive-lease:tl:"):
         raise CycleError("coordinator_must_be_drive_lease")
+    if exits not in {"off", "plan", "apply"}:
+        raise CycleError("exit_mode_invalid")
     day = day or datetime.now(timezone.utc).date().isoformat()
     root = Path(os.path.abspath(root))
     root.mkdir(parents=True, exist_ok=True)
@@ -333,19 +444,24 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
         report["recovery"] = recover_first(root, coordinator)
 
         # E1: bounded new sources, downloaded read-only outside the mirror.
-        chosen, stats = select_sources(remote, _known_sources(root), e1_source_prepare.MAX_SOURCES)
+        chosen, stats = select_sources(remote, _known_sources(root),
+                                       None if reader is not None else e1_source_prepare.MAX_SOURCES)
         report.update(stats)
-        with tempfile.TemporaryDirectory(prefix="tl-sources-") as temp:
-            paths = []
-            for index, row in enumerate(chosen):
-                suffix = Path(row["path"]).suffix.lower()[:12]
-                local = Path(temp) / f"{index:02d}{suffix}"
-                remote.download(row["path"], local)
-                if hashlib.sha256(local.read_bytes()).hexdigest() != row["sha256"]:
-                    raise CycleError("source_changed_during_download")
-                paths.append(local)
-            e1 = extract_each(root, paths, day)
+        if reader is not None:
+            e1 = read_each(root, remote, chosen, day, reader)
+        else:  # offline text-only path (tests and local use)
+            with tempfile.TemporaryDirectory(prefix="tl-sources-") as temp:
+                paths = []
+                for index, row in enumerate(chosen):
+                    suffix = Path(row["path"]).suffix.lower()[:12]
+                    local = Path(temp) / f"{index:02d}{suffix}"
+                    remote.download(row["path"], local)
+                    if hashlib.sha256(local.read_bytes()).hexdigest() != row["sha256"]:
+                        raise CycleError("source_changed_during_download")
+                    paths.append(local)
+                e1 = extract_each(root, paths, day)
         report.update({"e1_" + k: v for k, v in e1.items()})
+        report["drop_remaining"] = max(0, stats["drop_unique"] - e1["extracted"] - e1["duplicates"])
 
         # E2: oldest ready lot without decisions (at most one per cycle).
         count, written = decide(DecisionStore(root), responses=responses,
@@ -375,6 +491,8 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
                 key = "action_" + str(row.get("acao", "?")).lower()
                 report[key] = report.get(key, 0) + 1
         report["e3"] = outcomes
+        if exits != "off":
+            report.update(drop_exit.run(root, remote, shipper, apply=exits == "apply"))
     report["remote_writes"] = shipper.writes
     return report
 
@@ -413,6 +531,16 @@ def _write_last_run(root: Path | None, remote: RcloneRemote | None, status: str,
         pass  # This signal is best-effort and never affects the cycle.
 
 
+def gemini_reader(api_key: str | None) -> Any:
+    import media_reader
+
+    def read(parts, count):
+        if not api_key:
+            raise media_reader.ReaderError("model_access_blocked")
+        return media_reader.read(parts, count, api_key)
+    return read
+
+
 def main() -> int:
     base = os.environ.get("TL_CYCLE_BASE", "tl:")
     coordinator = "drive-lease:" + base + LEASE_DIR
@@ -433,8 +561,10 @@ def main() -> int:
         local_root = work
         if remote_error is not None:
             raise remote_error
-        report = run_cycle(work, remote, coordinator,
-                           api_key=os.environ.get("GEMINI_API_KEY") or None, report=report)
+        key = os.environ.get("GEMINI_API_KEY") or None
+        report = run_cycle(work, remote, coordinator, api_key=key, report=report,
+                           reader=gemini_reader(key),
+                           exits=os.environ.get("TL_DROP_EXIT") or "plan")
     except UncertainRemote:
         print("e123_cycle status=UNCERTAIN_STOPPED canonical_retry=0")
         return EXIT_UNCERTAIN
@@ -444,7 +574,8 @@ def main() -> int:
         # Engine exceptions carry fixed codes; anything else only its class.
         coded = type(exc).__name__ in {"SourcePreparationError", "DecisionError",
                                        "CommitFixtureError", "PreparationError",
-                                       "FixtureRecoveryError", "CoordinatorFixtureError"}
+                                       "FixtureRecoveryError", "CoordinatorFixtureError",
+                                       "ExitError"}
         code = str(exc) if coded else type(exc).__name__
     else:
         _write_last_run(local_root, remote, "OK", None, report)

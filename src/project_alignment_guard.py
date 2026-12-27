@@ -40,6 +40,14 @@ def _validate_v1_acceptance(contract: dict) -> list[str]:
                 or revision.get("to_charter_version") != "1.1"
                 or revision.get("scale_test") != "OUTSIDE_V1"):
             errors.append("scope_revision_invalid")
+    retention = contract.get("retention_revision")
+    if (not isinstance(retention, dict)
+            or retention.get("from_charter_version") != "1.1"
+            or retention.get("to_charter_version") != "1.2"
+            or retention.get("permanent_deletion_allowed") is not False
+            or not isinstance(retention.get("owner_approval"), str)
+            or not retention["owner_approval"].strip()):
+        errors.append("retention_revision_invalid")
     policy = contract.get("v1_acceptance")
     if not isinstance(policy, dict):
         return errors + ["v1_acceptance_missing"]
@@ -189,7 +197,7 @@ def validate(root: Path = ROOT) -> list[str]:
     if (not isinstance(completion, list)
             or "seven consecutive real scheduled days black-box acceptance pass" not in completion):
         errors.append("contract_black_box_completion_requirement_missing")
-    if version != "1.1":
+    if version != "1.2":
         errors.append("contract_unapproved_charter_version")
     errors.extend(_validate_v1_acceptance(contract))
 

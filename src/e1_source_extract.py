@@ -20,7 +20,7 @@ import sys
 import tempfile
 import time
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -28,21 +28,25 @@ from evidence_quality import assess_evidence
 from ready_evidence_bridge import build_envelope, semantic_summary
 from text_document_ingest import DOCUMENT_SUFFIXES, TEXT_SUFFIXES
 
-MAX_INPUT_BYTES = 96 * 1024 * 1024
+MAX_INPUT_BYTES = 512 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 MAX_ARTIFACT_FILES = 4096
 MAX_SUMMARY_BYTES = 3072
+MAX_PLAIN_TEXT_BYTES = 6000  # must fit one lot item (e1_lote_prepare.MAX_COMPACT_BYTES)
+MAX_READING_SUMMARY_BYTES = 8192
 MAX_ARCHIVE_ENTRIES = 10000
 SRC = Path(__file__).resolve().parent
-IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
-VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
-AUDIO_SUFFIXES = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma"}
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic", ".heif"}
+VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".mpg", ".mpeg"}
+AUDIO_SUFFIXES = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma", ".amr", ".aiff"}
 
 
 # v2: cloud cycle transcribes speech (local faster-whisper). Bumping the
 # version gives new package/revision IDs so sources read by an older
 # extractor are re-read exactly once (see e1_source_prepare).
-EXTRACTOR_VERSION = 2
+# v3: the multimodal reader sees pictures/frames, hears audio and reads the
+# screenshots of one post together (see extract_group).
+EXTRACTOR_VERSION = 3
 
 
 class ExtractionError(Exception):
@@ -58,6 +62,8 @@ class ExtractedSource:
     evidence_raw: bytes
     envelope: dict[str, Any]
     artifact_directory: Path
+    source_sha256s: tuple[str, ...] = ()
+    held_reason: str | None = None
 
     @property
     def assessment(self) -> dict[str, Any]:
@@ -297,3 +303,154 @@ def extract_file(source: Path, destination: Path, *, budget_seconds: float = 120
         "assessment": assess_evidence(kind, summary),
     }))
     return ExtractedSource(package_id, revision, kind, sha, evidence_raw, envelope, destination)
+
+
+def _package(kind: str, shas: list[str], summary: dict[str, Any], destination: Path,
+             held_reason: str | None) -> ExtractedSource:
+    """One evidence package for all the sources that make up one publication."""
+    evidence_raw = encode(summary)
+    if len(evidence_raw) > MAX_READING_SUMMARY_BYTES:
+        raise ExtractionError("summary_budget_exceeded")
+    identity = kind + "|" + "+".join(sorted(shas))
+    version = str(EXTRACTOR_VERSION)
+    package_id = hashlib.sha256(("e1-source-v" + version + "|" + identity).encode()).hexdigest()[:20]
+    revision = hashlib.sha256(("e1-extraction-v" + version + "|" + identity).encode()).hexdigest()[:20]
+    envelope, errors = build_envelope(
+        {"package_id": package_id, "revision_key": revision, "kind": kind,
+         "evidence_path": f"99_INBOX/READY_FOR_ANALYSIS/{package_id}/evidence-summary.json",
+         "detail_path": None, "preview_path": None}, evidence_raw)
+    if errors or envelope is None:
+        raise ExtractionError("envelope_invalid")
+    return ExtractedSource(package_id, revision, kind, shas[0], evidence_raw, envelope,
+                           destination, tuple(shas), held_reason)
+
+
+def rebind(package: ExtractedSource, evidence_raw: bytes) -> ExtractedSource:
+    """The same package over evidence bytes that are already stored."""
+    envelope, errors = build_envelope(
+        {"package_id": package.package_id, "revision_key": package.revision_key, "kind": package.kind,
+         "evidence_path": f"99_INBOX/READY_FOR_ANALYSIS/{package.package_id}/evidence-summary.json",
+         "detail_path": None, "preview_path": None}, evidence_raw)
+    if errors or envelope is None:
+        raise ExtractionError("envelope_invalid")
+    warnings = envelope["semantic_summary"].get("warnings") or [None]
+    held = envelope["evidence_assessment"]["state"] == "HELD"
+    return replace(package, evidence_raw=evidence_raw, envelope=envelope,
+                   held_reason=(warnings[0] or "empty_media") if held else None)
+
+
+def held_package(kind: str, sha: str, destination: Path, reason: str) -> ExtractedSource:
+    return _package(kind if kind in {"text", "document", "spreadsheet", "image", "video", "audio", "link"}
+                    else "unknown", [sha],
+                    {"schema_version": 1, "evidence": {}, "warnings": [reason]}, destination, reason)
+
+
+def _document_text(directory: Path) -> str:
+    pieces = []
+    for pattern in ("chunks/chunk-*.txt", "sheets/*/chunk-*.jsonl"):
+        for path in sorted(directory.glob(pattern)):
+            pieces.append(path.read_text(encoding="utf-8", errors="replace"))
+            if sum(map(len, pieces)) > 400_000:
+                break
+    text = "\n".join(pieces).strip()
+    if len(text) > 60_000:  # beginning and end: conclusions live in both
+        text = text[:45_000] + "\n[...]\n" + text[-14_000:]
+    return text
+
+
+def _render_pdf(source: Path, media: Path, deadline: float) -> list[Path]:
+    """A scanned PDF has no text layer: show its first pages to the reader."""
+    media.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run(["pdftoppm", "-jpeg", "-r", "110", "-l", "10", str(source), str(media / "page")],
+                       capture_output=True, check=False, timeout=max(1, deadline - time.monotonic()))
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return sorted(media.glob("page*.jpg"))
+
+
+def extract_group(sources: list[Path], destination: Path, reader: Any, *,
+                  budget_seconds: float = 300) -> list[ExtractedSource]:
+    """Read one source, or the screenshots of one post, with the multimodal reader.
+
+    `reader(parts, count)` returns [(input numbers, reading)] and raises a
+    fixed-code error. Empty and unusable files come back HELD with the reason,
+    so the caller can tell "nothing in it" from "could not be opened". Any
+    transient failure raises: no receipt, the file is tried again next cycle.
+    """
+    if not sources or not 0 < budget_seconds <= 900:
+        raise ExtractionError("invalid_extraction_budget")
+    destination = _safe_absolute(destination)
+    destination.mkdir(parents=True, exist_ok=False, mode=0o700)
+    deadline = time.monotonic() + budget_seconds
+    output: list[ExtractedSource] = []
+    parts: list[dict[str, Any]] = []
+    shas: list[str] = []
+    kinds: list[str] = []
+    for number, source in enumerate(sources):
+        source = _safe_absolute(source)
+        if not source.is_file() or source.stat().st_size > MAX_INPUT_BYTES:
+            raise ExtractionError("source_budget_exceeded")
+        with source.open("rb") as stream:
+            sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        kind = _kind(source.suffix.lower())
+        out = destination / f"{number:02d}"
+        out.mkdir()
+        if kind not in {"image", "video", "audio", "text", "document", "spreadsheet"}:
+            output.append(held_package(kind, sha, out, "link_content_unverified" if kind == "link"
+                                       else "unsupported_format"))
+            continue
+        fresh: list[dict[str, Any]] = []
+        if kind in {"image", "video", "audio"}:
+            if not _run("media_prepare.py", [kind, str(source), "--out", str(out)], out, deadline):
+                raise ExtractionError("decoder_failed")  # tried again before giving up
+            try:
+                facts = json.loads((out / "media.json").read_bytes())
+            except (OSError, ValueError):
+                raise ExtractionError("summary_invalid") from None
+            if facts["blank"] and facts["silent"] and not facts["audio_failed"]:
+                output.append(held_package(kind, sha, out, "empty_media"))  # e.g. a black picture
+                continue
+            for picture in facts["pictures"]:
+                if picture["t"] is not None:
+                    fresh.append({"text": f"Frame at {picture['t']:.1f} s of the video:"})
+                fresh.append({"mime": picture["mime"], "data": (out / "media" / picture["file"]).read_bytes()})
+            if facts["audio"] and not facts["silent"]:
+                fresh += [{"text": "Its audio track:"},
+                          {"mime": "audio/mp3", "data": (out / "media" / facts["audio"]).read_bytes()}]
+        else:
+            if source.suffix.lower() in {".docx", ".pptx", ".xlsx", ".xlsm"} and not _archive_safe(source):
+                output.append(held_package(kind, sha, out, "invalid_or_oversize_archive"))
+                continue
+            script = "spreadsheet_ingest.py" if kind == "spreadsheet" else "text_document_ingest.py"
+            if not _run(script, [str(source), "--out", str(out)], out, deadline):
+                raise ExtractionError("decoder_failed")  # tried again before giving up
+            text = _document_text(out)
+            pages = _render_pdf(source, out / "media", deadline) if not text and source.suffix.lower() == ".pdf" else []
+            if not text and not pages:
+                output.append(held_package(kind, sha, out, "empty_media"))
+                continue
+            reading = {"visible_text": [" ".join(line.split()) for line in text.splitlines() if line.strip()]}
+            if text and len(sources) == 1 and len(encode(reading)) <= MAX_PLAIN_TEXT_BYTES:
+                # Short text is its own best evidence: no model needed to read it.
+                output.append(_package(kind, [sha], {"schema_version": 1, "evidence": {"reading": reading}},
+                                       out, None))
+                continue
+            fresh = [{"text": "Document text:\n" + text}] if text else [
+                {"mime": "image/jpeg", "data": page.read_bytes()} for page in pages]
+        shas.append(sha)
+        kinds.append(kind)
+        parts += [{"text": f"INPUT {len(shas)} ({kind}):"}, *fresh]
+    if not shas:
+        return output
+    if time.monotonic() >= deadline:
+        raise ExtractionError("extraction_deadline")
+    for numbers, reading in reader(parts, len(shas)):
+        chosen = [shas[n - 1] for n in numbers]
+        kind = kinds[numbers[0] - 1]
+        if reading:
+            output.append(_package(kind, chosen, {"schema_version": 1, "evidence": {"reading": reading}},
+                                   destination, None))
+        else:
+            output += [held_package(kind, sha, destination, "empty_media") for sha in chosen]
+    return output
