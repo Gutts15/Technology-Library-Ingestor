@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -27,6 +28,7 @@ from e3_lote_state import LotStateError, related_paths, verify_settlement
 EXITS = "99_INBOX/CURATION/DROP_EXITS"
 REVIEW = "99_INBOX/TO_REVIEW"
 MAX_EXITS = 100
+CONFIRM_LOOKS, CONFIRM_WAIT_SECONDS = 4, 5.0
 TRASH, TO_REVIEW = "TRASH", "TO_REVIEW"
 FOLDERS = {"image": "IMAGES", "video": "VIDEOS", "audio": "AUDIO", "text": "TEXT",
            "document": "DOCUMENTS", "spreadsheet": "SPREADSHEETS", "link": "LINKS"}
@@ -170,15 +172,24 @@ def confirm(root: Path, remote: Any, shipper: Any, rows: list[dict]) -> int:
     """DONE only for files seen at their destination and gone from the inbox."""
     if not rows:
         return 0
-    inbox = {r["id"] for r in remote.list_sources()}
-    trashed = remote.trashed_ids()
-    review = remote.review_ids()
     done = 0
-    for row in rows:
-        seen = trashed if row["destination"] == TRASH else review
-        if row["file_id"] not in inbox and row["file_id"] in seen:
-            write_state(shipper, root, row, "DONE")
-            done += 1
+    for look in range(CONFIRM_LOOKS):  # Drive listings can lag a few seconds
+        if look:
+            time.sleep(CONFIRM_WAIT_SECONDS)
+        inbox = {r["id"] for r in remote.list_sources()}
+        trashed = remote.trashed_ids()
+        review = remote.review_ids()
+        waiting = []
+        for row in rows:
+            seen = trashed if row["destination"] == TRASH else review
+            if row["file_id"] not in inbox and row["file_id"] in seen:
+                write_state(shipper, root, row, "DONE")
+                done += 1
+            else:
+                waiting.append(row)
+        rows = waiting
+        if not rows:
+            break
     return done
 
 

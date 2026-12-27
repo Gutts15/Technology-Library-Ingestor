@@ -157,12 +157,14 @@ Silence, convenience, a local technical decision or approval of a sub-stage does
 - Pictures, video frames and audio are sent to the free Gemini tier, so the model
   judges the real content instead of a damaged OCR sample. Cost stays R$ 0. Google may
   use free-tier content to improve its products; the owner accepts that by approving
-  this revision.
+  this revision. Photos and names of other people around an Instagram post are cut out
+  first; what cannot be cut with certainty is not sent and goes to `TO_REVIEW`.
 - Comparison: Charter 1.1 allowed deletion only under an explicit retention policy.
   North Star, zero routine human steps, no user PC, R$ 0, public-log privacy and the
   seven-day acceptance stay the same.
 - Owner approval provenance: requested by the owner on 2026-12-27 as the original
-  design of the inbox. It takes effect only when the owner approves merging this revision.
+  design of the inbox, and approved on the same day ("Publicar e esvaziar") after
+  reading the file list, the use of the free Gemini tier and the exit destinations.
 
 ## Definition of done
 

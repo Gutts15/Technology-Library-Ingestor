@@ -12,6 +12,7 @@ on:
       - 'src/media_reader.py'
       - 'src/media_prepare.py'
       - 'src/drop_exit.py'
+      - 'src/screen_crop.py'
 
 permissions:
   contents: read

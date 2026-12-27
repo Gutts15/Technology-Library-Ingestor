@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from e1_lote_prepare import LOTES, MAX_COMPACT_BYTES, Storage, encode, ID_RE, SHA_RE
+from e1_lote_prepare import LOTES, MAX_COMPACT_BYTES, SCREEN_OCR, Storage, encode, ID_RE, SHA_RE
 from e3_lote_state import REANALYSIS_CODE, build_reanalysis, reanalysis_path
 
 MODEL = "gemini-3.5-flash-lite"
@@ -291,11 +291,20 @@ REPAIR_HINTS = {
 }
 
 
+def without_screen_ocr(compact: dict) -> dict:
+    """OCR of a whole screen (older lots) may hold friends' names: never sent."""
+    evidence = compact.get("evidence")
+    if not isinstance(evidence, dict) or not SCREEN_OCR & set(evidence):
+        return compact
+    return {**compact, "evidence": {k: v for k, v in evidence.items() if k not in SCREEN_OCR}}
+
+
 def build_prompt(item: dict) -> dict:
     prompt = {"instruction": DECISION_INSTRUCTION,
               "existing_routes": item.get("library_routes") or [],
               "item": {"item_id": item["item_id"], "kind": item["kind"],
-                       "evidence": item["evidence_compact"], "matches": item["matches"]}}
+                       "evidence": without_screen_ocr(item["evidence_compact"]),
+                       "matches": item["matches"]}}
     if item.get("repair"):
         code = str(item["repair"])
         prompt["previous_answer_refused"] = REPAIR_HINTS.get(

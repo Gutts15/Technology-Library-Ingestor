@@ -68,6 +68,7 @@ class DropHereFlowTests(unittest.TestCase):
         self.drop = self.drive.base / cycle.DROP
         self.drop.mkdir(parents=True)
         self.enterContext(patch.object(e2, "MIN_CALL_GAP_SECONDS", 0))
+        self.enterContext(patch.object(drop_exit, "CONFIRM_WAIT_SECONDS", 0))
         self.runs = 0
         self.seen: list = []        # what the reader received
         self.answers = lambda parts, count: [([*range(1, count + 1)], self.reading("Ferramenta Alfa"))]
@@ -286,6 +287,18 @@ class DropHereFlowTests(unittest.TestCase):
         self.assertEqual([x["state"] for x in self.receipts()], ["PLANNED"])
         self.run_cycle("2026-12-29")
         self.assertEqual((self.left(), [x["state"] for x in self.receipts()]), ([], ["DONE"]))
+
+    def test_slow_drive_listing_is_looked_at_again(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        real, looks = self.drive.trashed_ids, []
+
+        def slow():
+            looks.append(1)
+            return real() if len(looks) > 2 else set()
+
+        with patch.object(self.drive, "trashed_ids", side_effect=slow):
+            r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["exit_unconfirmed"], [x["state"] for x in self.receipts()]), (0, ["DONE"]))
 
     def test_same_picture_dropped_again_leaves_without_new_analysis(self) -> None:
         picture(self.drop / "a.jpg", "1")

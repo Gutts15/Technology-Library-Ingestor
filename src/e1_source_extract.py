@@ -32,6 +32,7 @@ MAX_INPUT_BYTES = 512 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 MAX_ARTIFACT_FILES = 4096
 MAX_SUMMARY_BYTES = 3072
+INSTAGRAM_MARK = "-instagram"  # end of the local name of a screen that came from Instagram
 MAX_PLAIN_TEXT_BYTES = 6000  # must fit one lot item (e1_lote_prepare.MAX_COMPACT_BYTES)
 MAX_READING_SUMMARY_BYTES = 8192
 MAX_ARCHIVE_ENTRIES = 10000
@@ -402,12 +403,19 @@ def extract_group(sources: list[Path], destination: Path, reader: Any, *,
             continue
         fresh: list[dict[str, Any]] = []
         if kind in {"image", "video", "audio"}:
-            if not _run("media_prepare.py", [kind, str(source), "--out", str(out)], out, deadline):
+            arguments = [kind, str(source), "--out", str(out)]
+            if source.stem.endswith(INSTAGRAM_MARK):
+                arguments.append("--instagram")
+            if not _run("media_prepare.py", arguments, out, deadline):
                 raise ExtractionError("decoder_failed")  # tried again before giving up
             try:
                 facts = json.loads((out / "media.json").read_bytes())
             except (OSError, ValueError):
                 raise ExtractionError("summary_invalid") from None
+            if facts["private_unsure"]:
+                # Friends' names or photos might be in it: it never leaves the runner.
+                output.append(held_package(kind, sha, out, "private_strip_unsure"))
+                continue
             if facts["blank"] and facts["silent"] and not facts["audio_failed"]:
                 output.append(held_package(kind, sha, out, "empty_media"))  # e.g. a black picture
                 continue

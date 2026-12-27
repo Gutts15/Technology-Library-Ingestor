@@ -43,7 +43,7 @@ import e3_commit_fixture
 import e3_recovery_fixture
 from candidate_production_coordinator import read_state, release_prewrite_abort
 from e1_lote_prepare import FILE_ROOT, LOTES
-from e1_source_extract import MAX_INPUT_BYTES
+from e1_source_extract import INSTAGRAM_MARK, MAX_INPUT_BYTES
 from e3_lote_state import related_paths
 from e3_terminal_receipt import RECORD_COUNT_KEYS
 
@@ -371,7 +371,8 @@ def read_each(root: Path, remote: Any, chosen: list[dict], day: str, reader: Any
             paths, origins, fixtures = [], {}, set()
             for index, row in enumerate(group):
                 name = row["path"].rsplit("/", 1)[-1]
-                local = Path(temp) / f"{index:02d}{Path(name).suffix.lower()[:12]}"
+                mark = INSTAGRAM_MARK if "instagram" in name.casefold() else ""
+                local = Path(temp) / f"{index:02d}{mark}{Path(name).suffix.lower()[:12]}"
                 remote.download(row["path"], local)
                 if e1_source_prepare.source_checksum(local) != row["sha256"]:
                     raise CycleError("source_changed_during_download")

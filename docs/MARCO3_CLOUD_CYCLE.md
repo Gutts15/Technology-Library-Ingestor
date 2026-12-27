@@ -27,6 +27,13 @@ existing engines:
 - A quota, access or network failure stops the reading for this cycle and counts
   against no file. A file that fails by itself is tried on three different days, then
   held as `unreadable_after_retries`.
+- `screen_crop.py` cuts phone screens before anything is sent. Of an Instagram feed only
+  the post header (its public author) and its picture stay: the story tray, the previous
+  and next posts, the "liked by" row and the owner's photo are removed. This applies to
+  screenshots and to every video frame. A frame that cannot be cut with certainty is
+  dropped; a screenshot, or a recording with fewer than half of its frames certain, is
+  never sent and goes to `TO_REVIEW` (`private_strip_unsure`).
+- OCR of whole screens made by older versions is never sent either.
 - File names and Drive IDs are never sent to the model. They go into the note as
   `SOURCE_FILE` and `SOURCE_FILE_ID`.
 

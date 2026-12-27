@@ -51,7 +51,7 @@
     "change": "DROP_HERE keeps only sources not analysed yet; analysed sources leave after a verified receipt.",
     "exit_destinations": {"note_known_or_useless": "DRIVE_TRASH", "doubt_or_unreadable": "99_INBOX/TO_REVIEW", "technical_failure": "STAYS_IN_DROP_HERE"},
     "permanent_deletion_allowed": false,
-    "owner_approval": "Requested by the owner on 2026-12-27; effective only on the owner's approval to merge this revision."
+    "owner_approval": "Requested by the owner on 2026-12-27 and approved on the same day (\"Publicar e esvaziar\")."
   },
   "v1_acceptance": {
     "specification_version": "1.2.0",

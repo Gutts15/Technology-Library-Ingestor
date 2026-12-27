@@ -212,6 +212,9 @@ def past_state(store: Storage) -> tuple[set[str], bool, set[str]]:
     return skip, pending, names
 
 
+SCREEN_OCR = {"ocr", "ocr_sample"}
+
+
 def clean_origin(value: Any) -> list[dict[str, str]]:
     """Bounded private provenance of an item: file name, Drive ID, day dropped."""
     rows = value if isinstance(value, list) else []
@@ -279,6 +282,11 @@ def prepare(store: Storage, day: str) -> tuple[dict | None, str | None, int]:
         # Only approved, compacted evidence is allowed to leave the runner in E2.
         # Source names, provider IDs and raw extraction metadata are excluded.
         compact = {"evidence": semantic.get("evidence", {})}
+        if SCREEN_OCR & set(compact["evidence"]):
+            # Old OCR of a whole screen may hold friends' names: the new reader
+            # looks at the file again, already cut, before anything is sent.
+            held += 1
+            continue
         if binding["kind"] == "link" and "public_link" in assessment["allowed_channels"]:
             link = semantic.get("link")
             url = link.get("url_without_query_or_fragment") if isinstance(link, dict) else None
