@@ -808,9 +808,8 @@ class ExpiryTests(FlowCase):
         self.file.write_bytes(raw)
         with patch.object(drop_exit, "proven", return_value=False):
             self.assertEqual(self.run_cycle("2027-12-29")["expire_held"], 1)
-        read = self.drive.base / cycle.e1_source_prepare.RECEIPTS
-        read.rename(read.with_name("sumiu"))
-        self.assertEqual(self.run_cycle("2027-12-30")["expire_held"], 1)
+        lost = {**self.receipts()[0], "settlement": "99_INBOX/sumiu.json"}
+        self.assertFalse(drop_exit.proven(self.drive.base, self.drive, lost))
         self.assertEqual((self.file.is_file(), note.is_file(), self.trash()), (True, True, []))
 
     def test_a_similar_record_id_proves_nothing(self) -> None:
