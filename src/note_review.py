@@ -268,7 +268,8 @@ class Reviews:
     def run(self) -> dict[str, int]:
         waiting = []
         rows = self.remote.list_texts(DECISIONS, MAX_DECISION_BYTES)
-        if unread := sum(r.get("unread", False) for r in rows):
+        names = [r["path"] for r in rows]  # two under one name cannot be told apart, nor whose word is newer
+        if unread := sum(r.get("unread", False) or names.count(r["path"]) > 1 for r in rows):
             self.counts["notes_unread"] += unread  # they may be the newest words: decide nothing now
             return self.counts
         for row in rows:

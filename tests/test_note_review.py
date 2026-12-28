@@ -115,6 +115,14 @@ class NoteReviewTests(FlowCase):
         with patch.object(self.drive, "list_texts", lost):
             self.assertEqual((self.cycle(), self.states()), ({"unread": 1}, []))
 
+    def test_two_decisions_under_one_name_hold_the_older_ones(self) -> None:
+        self.decide_note("a", "CORRIGIR", NEW)
+        self.decide_note("b")
+        real = self.drive.list_texts
+        twins = lambda *a: [t for r in real(*a) for t in ([r] if r["path"] != "b.json" else [{**r, "sha256": None}] * 2)]
+        with patch.object(self.drive, "list_texts", twins):
+            self.assertEqual((self.cycle(), self.states()), ({"unread": 2}, []))
+
     def test_newest_decision_read_back_empty_never_lets_an_older_one_act(self) -> None:
         self.decide_note("a", "CORRIGIR", NEW)
         self.decide_note("b")

@@ -337,6 +337,11 @@ class DropHereFlowTests(FlowCase):
         for line, bad in (("git clone repo-1 .", False), ("`git clone repo-1 .`", False), ("git clone repo-1", False),
                           ("git clone repo-1 ..", True), ("git clone repo-1 ./", True)):
             self.assertEqual(bool(e2.foreign_terms(line, "Rode git clone repo-1 . e entre na pasta")), bad, line)
+        for line, bad in (("npm install pacote ./lib", False), ("npm install pacote . /lib", True),
+                          ("`npm install pacote . /lib`", True), ("npm install .", False),
+                          ("npm install . --force", True), ("npm install pacotelongo", False)):
+            self.assertEqual(bool(e2.foreign_terms(
+                line, "npm install pacote ./lib ou npm install . ou npm install pacote\nlongo")), bad, line)
 
     def test_nothing_new_points_at_the_note(self) -> None:
         (self.drop / "a.txt").write_text("A ferramenta anterior guarda o que existe, como sempre.\n")

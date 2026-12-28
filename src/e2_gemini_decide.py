@@ -353,11 +353,12 @@ def without_screen_ocr(compact: dict) -> dict:
 
 def shown(term: str, text: str) -> bool:
     """The term is in the evidence as written; only case and line breaks may differ."""
-    wanted = "".join(re.sub(r"^(?:https?://)?(?:www\.)?", "", term.strip(), flags=re.IGNORECASE).split())
-    wanted = wanted.rstrip(".,;:!?/")
+    wanted = " ".join(re.sub(r"^(?:https?://)?(?:www\.)?", "", term.strip(), flags=re.IGNORECASE).split())
+    wanted = wanted.rstrip(" .,;:!?/")
     if not wanted:
         return True
-    pattern = r"\s*".join(re.escape(c) for c in wanted)
+    # A break may fall inside a word of the evidence, but two words are never taken for one.
+    pattern = r"\s+".join(r"\s*".join(re.escape(c) for c in word) for word in wanted.split())
     if folder := FOLDER.search(term.strip()):
         pattern += r"\s+" + re.escape(folder[1]) + r"(?![./])"
     return re.search(r"(?<!\w)" + pattern + r"(?![\w-])" if wanted[0].isalnum() else pattern + r"(?![\w-])",
@@ -372,7 +373,7 @@ def foreign_terms(line: str, text: str, *, code: bool = False) -> list[str]:
         found = [m if isinstance(m, str) else m[0] for m in CODE.findall(line)]
         found += [m[0] for rule in (ADDRESS, COMMAND, ACCOUNT, IDENTIFIER) for m in rule.finditer(line)]
         for m in COMMAND.finditer(line):
-            more = AFTER_COMMAND.match(line, m.end()) if m[0][-1] not in ".,;:)" else None
+            more = AFTER_COMMAND.match(line, m.end()) if m[0][-1] not in ".,;:)" or FOLDER.search(m[0]) else None
             if more:
                 whole = line[m.start():more.end()].rstrip(",;:)")
                 found.append(whole if FOLDER.search(whole) else whole.rstrip(".,;:)"))
