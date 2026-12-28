@@ -284,7 +284,7 @@ class PacedAskTests(unittest.TestCase):
                 self.assertEqual(self.ask.call_count, 2)
                 self.assertEqual(self.ask.call_args.kwargs["timeout"], 60)
 
-    def test_second_failure_propagates_without_third_attempt(self):
+    def test_short_budget_stops_before_the_longer_wait(self):
         for code in ("model_deadline_exceeded", "model_network_failed", "model_server_failed"):
             with self.subTest(code=code):
                 e2._last_call[0] = 0.0
@@ -297,6 +297,33 @@ class PacedAskTests(unittest.TestCase):
                 self.assertIs(caught.exception, second)
                 self.assertEqual(self.ask.call_count, 2)
                 self.sleep.assert_called_once_with(20.0)
+
+    def test_transient_failures_wait_longer_each_time(self):
+        for code in ("model_deadline_exceeded", "model_network_failed", "model_server_failed"):
+            with self.subTest(code=code):
+                e2._last_call[0] = 0.0
+                self.ask.reset_mock()
+                self.sleep.reset_mock()
+                answer = {"decisoes": []}
+                self.ask.side_effect = [e2.DecisionError(code)] * 3 + [answer]
+                self.assertIs(e2.paced_ask({}, "test", self.now + 600), answer)
+                self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [20.0, 60.0, 120.0])
+
+    def test_transient_failures_stop_after_the_last_wait(self):
+        last = e2.DecisionError("model_server_failed")
+        self.ask.side_effect = [e2.DecisionError("model_server_failed") for _ in range(3)] + [last, {}]
+        with self.assertRaises(e2.DecisionError) as caught:
+            e2.paced_ask({}, "test", self.now + 600)
+        self.assertIs(caught.exception, last)
+        self.assertEqual(self.ask.call_count, 4)
+
+    def test_quota_is_retried_only_once(self):
+        self.ask.side_effect = [e2.DecisionError("model_quota_blocked"),
+                                e2.DecisionError("model_server_failed"),
+                                e2.DecisionError("model_quota_blocked"), {}]
+        with self.assertRaisesRegex(e2.DecisionError, "^model_quota_blocked$"):
+            e2.paced_ask({}, "test", self.now + 600)
+        self.assertEqual(self.ask.call_count, 3)
 
     def test_insufficient_budget_preserves_original_error(self):
         for code in ("model_deadline_exceeded", "model_network_failed", "model_server_failed"):

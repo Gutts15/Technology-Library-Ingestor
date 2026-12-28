@@ -9,7 +9,7 @@ This module implements the decision-file boundary of the approved Technology Lib
 
 - Find the oldest private E1 lote still PRONTO without a decision file.
 - Verify the lote identifier, item bindings, item-list SHA, 3 KB per item, item count and allowed evidence fields.
-- Call the pinned Gemini Flash-Lite model only with an explicit --call-gemini option, one request per item (maximum 20 for a lote). No SDK, paid fallback, grounding, web tools or API retry; HTTP quota/payment blocks stop with a fixed code.
+- Call the pinned Gemini Flash-Lite model only with an explicit --call-gemini option, one request per item (maximum 20 for a lote). No SDK, paid fallback, grounding or web tools. Within the cycle budget, a quota block is retried once (35 s) and a transient server, network or deadline failure up to three times (20, 60 and 120 s); after that, and on any payment block, the lote stops with a fixed code and waits for the next cycle.
 - Require one decision per item using CREATE, UPDATE, UNCHANGED, REJECT or HOLD; validate exact identifiers, unique decisions and complete response.
 - Require CREATE/UPDATE claims to include verbatim supporting quotes from compact evidence. Confidence must be at least 0.8. UPDATE can only target a matched RECORD_ID. CREATE is blocked if there are matches.
 - For write decisions require draft Markdown with RECORD_ID, TYPE, STATUS: TEST, DOMAIN and CATEGORY headers; E3 still performs canonical semantic and transaction checks.
