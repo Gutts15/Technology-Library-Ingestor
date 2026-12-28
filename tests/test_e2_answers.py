@@ -183,19 +183,18 @@ class AnswerTests(cloud.CloudCycleTests):
     def test_the_decision_without_its_list_passes_the_same_checks(self):
         self.drop("a-new.txt", NOTES["a-new.txt"])
         good = cloud.fake_gemini(self.drive)
-        item, codes = self.one_item(), []
+        item = self.one_item()
         right = good(item, "k")["decisoes"][0]
         self.assertEqual(e2.single_decision(item, {"decisoes": right}, [], {})["acao"], "CREATE")
         quote = [{"text": "Rigging for sprites", "evidence_quote": "words that are not in the post"}]
-        for change in ({"item_id": "f" * 20}, {"confianca": 0.1}, {"extra": 1}, {"claims": quote}):
-            found = []
+        for change, code in (({"item_id": "f" * 20}, "decision_binding_invalid"),
+                             ({"confianca": 2}, "confidence_invalid"),
+                             ({"confianca": 0.1}, "record_decision_invalid"),
+                             ({"extra": 1}, "decision_fields_invalid"),
+                             ({"claims": quote}, "claim_not_grounded")):
             for shape in ({**right, **change}, [{**right, **change}]):  # refused for the same reason
-                with self.subTest(change=change), self.assertRaises(DecisionError) as refused:
+                with self.subTest(change=change), self.assertRaisesRegex(DecisionError, f"^{code}$"):
                     e2.single_decision(item, {"decisoes": shape}, [], {})
-                found.append(str(refused.exception))
-            self.assertEqual(found[0], found[1])
-            codes.append(found[0])
-        self.assertEqual(len(set(codes)), 4)
         for rows, code in (([], "model_item_count_invalid"), (None, "model_item_count_invalid"),
                            ("x", "model_item_count_invalid"), ([right, right], "model_item_count_invalid"),
                            ({}, "decision_fields_invalid")):
@@ -206,16 +205,18 @@ class AnswerTests(cloud.CloudCycleTests):
         self.drop("a-new.txt", NOTES["a-new.txt"])
         good, item = cloud.fake_gemini(self.drive), self.one_item()
         right = good(item, "k")["decisoes"][0]
-        for name in right:
-            for wrong in ([], {}, [1], 7):
+        # DecisionError is this item only; any other exception would stop all of them.
+        def refused(change, code):
+            for shape in (dict, lambda d: [d]):
+                with self.subTest(change=change), self.assertRaisesRegex(DecisionError, f"^{code}$"):
+                    e2.single_decision(item, {"decisoes": shape({**right, **change})}, [], {})
+        for name in set(right) - {"claims"}:
+            code = "confidence_invalid" if name == "confianca" else "decision_fields_invalid"
+            for wrong in ([], {}, [1], "7" if name == "confianca" else 7):
                 for action in ("CREATE", "UPDATE", "UNCHANGED", "HOLD"):
-                    for shape in (dict, lambda d: [d]):
-                        answer = {"decisoes": shape({**right, "acao": action, name: wrong})}
-                        with self.subTest(name=name, wrong=wrong, action=action):
-                            try:
-                                e2.single_decision(item, answer, [], {})
-                            except DecisionError:
-                                pass  # this item only; any other exception would stop all of them
+                    refused({"acao": action, name: wrong}, code)
+        for wrong in ([], {}, [1], 7):
+            refused({"claims": wrong}, "claim_invalid" if wrong == [1] else "claims_invalid")
 
     def one_item(self):
         if not hasattr(self, "item"):
