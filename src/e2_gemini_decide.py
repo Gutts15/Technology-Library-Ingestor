@@ -368,7 +368,8 @@ def shown(term: str, text: str) -> bool:
         pattern += r"(?![.~/\\*])"
     if " " in wanted:
         # The last argument ends there: "react" is not shown by "react@18", "react[all]" nor "react!=18".
-        pattern += r"(?=$|[\s`\"'“”‘’)\]};…|]|[.,:/!?](?![\w=]))"
+        # Only the punctuation of a sentence may stand between it and the next space.
+        pattern += r"(?=/?(?!\.\.(?!\.))[.,:;!?]*(?:$|[\s`\"'“”‘’)\]};…|—]))"
     return re.search(r"(?<!\w)" + pattern + r"(?![\w-])" if wanted[0].isalnum() else pattern + r"(?![\w-])",
                      text, re.IGNORECASE) is not None
 
@@ -381,7 +382,8 @@ def foreign_terms(line: str, text: str, *, code: bool = False) -> list[str]:
         found = [m if isinstance(m, str) else m[0] for m in CODE.findall(line)]
         found += [m[0] for rule in (ADDRESS, COMMAND, ACCOUNT, IDENTIFIER) for m in rule.finditer(line)]
         for m in COMMAND.finditer(line):
-            more = AFTER_COMMAND.match(line, m.end()) if m[0][-1] not in ".,;:)" or FOLDER.search(m[0]) else None
+            more = AFTER_COMMAND.match(line, m.end()) if (
+                m[0][-1] not in ".,;:)" or m[0].endswith("/.") or FOLDER.search(m[0])) else None
             if more:
                 whole = line[m.start():more.end()].rstrip(MARKS)
                 found.append(whole if FOLDER.search(whole) else whole.rstrip(".,;:)"))
