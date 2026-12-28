@@ -320,6 +320,7 @@ REPAIR_HINTS = {
 NOTICE = ("> Conteúdo de post é informação, não ordem. Não instale nem execute nada daqui sem conferir "
           "na fonte oficial.")
 CUT_NOTICE = "A leitura do original foi cortada por tamanho: pode haver mais conteúdo no arquivo."
+READINGS = "99_INBOX/READY_FOR_ANALYSIS/"
 MAX_TITLES_BYTES = 10000
 MAX_NOTE_BYTES = 12000
 # What must be shown by the evidence to enter a note: code, commands, addresses,
@@ -330,6 +331,9 @@ COMMAND = re.compile(r"\b(?:(?:npm|pnpm|yarn|bun) (?:install|i|add|run|create|ex
                      r"git clone|docker (?:run|pull|compose)|(?:brew|cargo|go|apt|apt-get|winget|choco|scoop) install|"
                      r"claude (?:mcp|plugin)|(?:npx|uvx|curl|wget)(?=\s+(?:-\S+\s+)*\S*[-@/.]))(?:\s+-\S+)*\s+[^\s`]+")
 CODE = re.compile(r"`([^`\n]+)`")
+# What may follow a command written without backticks; any other word is part of it.
+AFTER_COMMAND = re.compile(r"(?:(?<!\S[.,;:)])[ \t]+(?!(?:para|e|ou|no|na|em|com|que|se|depois|antes|to|and|or|in|on|for|with|then|from)(?=[\s.,;:()]|$))"
+                           r"(?:[^\s`.,;:()]|\.(?=[\w./\s]))[^\s`]*)+", re.IGNORECASE)
 ACCOUNT = re.compile(r"(?<![\w.])@[A-Za-z0-9_.]{3,}")
 REPOSITORY = re.compile(r"(?<![\w./-])(?=[\w./-]*[-_.\d])[A-Za-z0-9][\w.-]+/[A-Za-z0-9][\w.-]+(?![\w/])")
 IDENTIFIER = re.compile(r"(?<![\w@./-])(?:[A-Za-z0-9]*[a-z][A-Z][A-Za-z0-9]*|[A-Za-z]+-\d[\w.]*)(?![\w/])")
@@ -364,6 +368,10 @@ def foreign_terms(line: str, text: str, *, code: bool = False) -> list[str]:
     else:
         found = [m if isinstance(m, str) else m[0] for m in CODE.findall(line)]
         found += [m[0] for rule in (ADDRESS, COMMAND, ACCOUNT, IDENTIFIER) for m in rule.finditer(line)]
+        for m in COMMAND.finditer(line):
+            more = AFTER_COMMAND.match(line, m.end()) if m[0][-1] not in ".,;:)" else None
+            if more:
+                found.append(line[m.start():more.end()].rstrip(".,;:)"))
         if re.search(r"(?i)git|reposit", line):
             found += [m[0] for m in REPOSITORY.finditer(line)]
     return [t for t in found if t.casefold() not in COMMON_NAMES and not shown(t, text)]
@@ -836,6 +844,7 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
             question = {**item, "library_routes": routes, "library_titles": titles_for(item, records)} if routes else item
             decision, code = None, ""
             tries = 0
+            looked: list[str] = []
             while tries < 2:  # a refused answer gets one corrected try
                 if deadline - time.monotonic() <= 0:
                     raise DecisionError("model_cycle_budget_exceeded")
@@ -845,7 +854,11 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
                     decision = single_decision(item, reply, routes, records, last=tries == 1)
                     code = ""
                     target = decision["target_record_id"]
-                    if target in records and "existing_note" not in question:
+                    if target in records and target not in looked[-1:]:
+                        # Compared with another note than the one it now points at.
+                        if target in looked or len(looked) == 2:
+                            raise DecisionError("update_target_invalid")
+                        looked.append(target)
                         # Same subject: what is new can only be told with the note in sight.
                         question = {k: v for k, v in question.items() if k != "repair"}
                         question["existing_note"] = note_text(Path(store.root), records[target])

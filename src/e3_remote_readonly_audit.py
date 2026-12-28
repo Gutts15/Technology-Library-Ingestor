@@ -21,6 +21,7 @@ from candidate_canonical_index_rebuild import build_index_plan
 from e1_lote_prepare import LOTES, LOT_RE
 from e3_transaction_preflight import PreflightError, simulate
 from library_index_build import RECORD_NAME_RE, planned_indexes
+from note_state import without_layer
 
 MAX_FILES = 160
 MAX_ITEM = 128 * 1024
@@ -99,6 +100,7 @@ def snapshot_canonical(remote: str, *, read_file: Callable, list_files: Callable
     baseline = {INDEX: read_file(remote, INDEX, MAX_MASTER)}
     if not baseline[INDEX]:
         raise AuditFailure("master_missing")
+    baseline[INDEX] = without_layer(baseline[INDEX])
     for record in records:
         if record in baseline:
             raise AuditFailure("record_duplicate")
@@ -115,7 +117,7 @@ def snapshot_canonical(remote: str, *, read_file: Callable, list_files: Callable
         if not (path == INDEX or path.startswith("00_LIBRARY/")):
             raise AuditFailure("index_path_invalid")
         if path != INDEX:
-            current = read_file(remote, path, MAX_MASTER)
+            current = without_layer(read_file(remote, path, MAX_MASTER) or b"")
             if current not in (expected, legacy[path]):
                 raise AuditFailure("domain_index_stale")
             baseline[path] = current

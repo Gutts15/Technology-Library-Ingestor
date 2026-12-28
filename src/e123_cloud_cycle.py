@@ -44,6 +44,7 @@ import e1_lote_prepare
 import e1_source_prepare
 import e3_commit_fixture
 import e3_recovery_fixture
+import note_state
 import project_references
 import review_decisions
 import review_frames
@@ -498,6 +499,7 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
     if pull:
         remote.pull(root)
     _write_markers(root)
+    note_state.strip_local(root)
     if report is None:
         report = {}
     shipper = Shipper(root, remote)
@@ -573,6 +575,10 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
                 report.update(drop_exit.expire(root, remote, shipper, day))
                 report.update(review_frames.run(remote, root, shipper, day, {
                     r["file_id"] for r in reviewed if r["decisao"] != "PERGUNTAR"}))
+                try:
+                    report["indexes_shown"] = note_state.publish(root, remote, shipper)
+                except CycleError:
+                    pass  # Drive did not list the library: the next cycle puts the layer back
         try:
             report["drop_waiting"] = len(remote.list_sources())
         except CycleError:

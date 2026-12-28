@@ -12,6 +12,8 @@ on:
       - 'src/media_reader.py'
       - 'src/media_prepare.py'
       - 'src/drop_exit.py'
+      - 'src/note_state.py'
+      - 'src/e3_transaction_preflight.py'
       - 'src/project_references.py'
       - 'src/review_decisions.py'
       - 'src/screen_crop.py'

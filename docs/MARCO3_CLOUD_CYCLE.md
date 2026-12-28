@@ -115,9 +115,22 @@ Counts: `frames_videos`, `frames_failed`, `frames_waiting`, `frames_removed`.
   `records_created`, `records_updated` and `records_unchanged`: 00_LIBRARY
   records only (HOLD and REJECT are not counted). Receipts sealed before this
   change have no counts and still settle.
-- Every record E3 creates or updates gets `validado_por: ciclo` in its header
+- Every record E3 creates or updates gets `validado_por: ciclo (…)` in its header
   block. A CREATE never keeps a model-written value; an UPDATE keeps an
   existing non-empty value such as `validado_por: André`.
+
+**How checked a note is** (`src/note_state.py`)
+- `validado_por` in the note: `ciclo` is automatic, `Claude` is checked against the
+  original by the nightly review, `André` only when he says so. What the cycle adds to a checked or
+  validated note is marked with an `acrescimo` line until the next check.
+- The indexes repeat that state after each entry, and MASTER_INDEX lists the notes
+  kept in project folders. This is a layer: it is taken off the local mirror when the cycle
+  starts, so E3 proves the same bytes as before, and is put back at the end. An interrupted
+  cycle leaves an index without the layer, never a wrong one.
+- To undo: revert, then restore the previous Drive version of MASTER_INDEX.md and
+  the INDEX.md files (older code refuses an index with the layer).
+- `SOURCE_READING` in a new note, or `reading` in the receipt of a project note,
+  is the path of the stored reading; `SOURCE_FILE_ID` / `origin` is the original.
 
 **Reanalysis of unusable Gemini answers**
 - A refused answer (broken contract, quote not found, title already taken) gets one

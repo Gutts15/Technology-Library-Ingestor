@@ -24,6 +24,7 @@ import e1_source_extract  # noqa: E402
 import e123_cloud_cycle as cycle  # noqa: E402
 import e2_gemini_decide as e2  # noqa: E402
 import media_reader  # noqa: E402
+import note_state  # noqa: E402
 import project_references  # noqa: E402
 import review_frames  # noqa: E402
 import review_decisions  # noqa: E402
@@ -298,12 +299,93 @@ class DropHereFlowTests(FlowCase):
         self.assertIn("- Exporta tudo em PDF", note)
         self.assertEqual(note.count("retains existing knowledge"), 1)  # the repeated claim did not stop the new one
 
+    def test_answer_about_a_note_it_did_not_see_is_not_accepted(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        self.decide = lambda item: create(item, "Ferramenta Alfa", "Ferramenta Alfa faz agentes")
+        self.run_cycle("2026-12-28")
+        prior, asked = "0123456789abcdef0123", []
+        (self.drop / "b.txt").write_text("A ferramenta anterior exporta tudo em PDF e guarda o que existe.\n")
+
+        def ask(item):
+            other = next(k for k in item["library_titles"] if k != prior)
+            asked.append(item.get("existing_note") or "")
+            return decision(item, "UNCHANGED", "NO_NEW_INFORMATION",
+                            target_record_id=other if len(asked) == 1 else prior)
+
+        self.decide = ask
+        self.run_cycle("2026-12-29")
+        self.assertEqual(len(asked), 3)
+        self.assertIn("Alfa", asked[1])
+        self.assertIn("retains existing knowledge", asked[2])  # the one it ended up pointing at
+
+    def test_every_word_of_a_command_is_checked(self) -> None:
+        seen = "Rode npm install pacote e pronto. Depois npm install react lodash e docker run --name web nginx"
+        for line, bad in (("npm install pacote outro", True), ("`npm install pacote outro`", True),
+                          ("npm install pacote e pronto", False), ("npm install react lodash", False),
+                          ("npm install react lodash express", True),
+                          ("npm install pacote on-finished", True),
+                          ("docker run --name web nginx:alpine", True), ("(docker run --name web nginx)", False),
+                          ("docker run --name web nginx -v ./dados:/dados", True),
+                          ("npm install pacote . --force", True), ("npm install pacote. Depois rode", False),
+                          ("docker run --name web nginx, depois", False),
+                          ("npm install pacote para instalar", False), ("npm install pacote.", False),
+                          ("npm install pacote", False)):
+            self.assertEqual(bool(e2.foreign_terms(line, seen)), bad, line)
+
     def test_nothing_new_points_at_the_note(self) -> None:
         (self.drop / "a.txt").write_text("A ferramenta anterior guarda o que existe, como sempre.\n")
         self.decide = lambda item: decision(item, "UNCHANGED", "NO_NEW_INFORMATION",
                                             target_record_id="0123456789abcdef0123")
         self.run_cycle("2026-12-28")
         self.assertEqual((self.analyzed(), self.receipts()[0]["record_id"]), (["a.txt"], "0123456789abcdef0123"))
+
+    def test_indexes_show_the_state_and_the_cycle_still_accepts_them(self) -> None:
+        plain = {p: p.read_bytes() for p in note_state.indexes(self.drive.base)}
+        self.run_cycle("2026-12-28")
+        master = self.drive.base / note_state.MASTER
+        self.assertIn(") [REFERENCE] - automática\n", master.read_text(encoding="utf-8"))
+        self.assertEqual({p: note_state.without_layer(p.read_bytes()) for p in plain}, plain)
+        writes = self.drive.writes
+        self.assertEqual(self.run_cycle("2026-12-28")["indexes_shown"], 0)
+        self.assertEqual(self.drive.writes, writes)
+        # A person validated the note by hand: the next cycles go on and show it.
+        note = self.drive.base / PRIOR
+        note.write_bytes(note.read_bytes().replace(b"TITLE: Prior Tool\n", "TITLE: Prior Tool\nvalidado_por: André\n".encode()))
+        (self.drop / "a.txt").write_text("A ferramenta anterior exporta tudo em PDF e guarda o que existe.\n")
+        self.decide = lambda item: decision(
+            item, "UPDATE", record_type="TECHNOLOGY", route="02_WEB_DEVELOPMENT/UI_COMPONENTS",
+            target_record_id="0123456789abcdef0123", record_markdown="TITLE: Prior Tool",
+            claims=[{"text": "Exporta tudo em PDF", "evidence_quote": "ferramenta anterior exporta tudo em PDF"}])
+        self.assertEqual(self.run_cycle("2026-12-29")["records_updated"], 1)
+        self.assertIn(") [REFERENCE] - validada por André, com acréscimo automático\n", master.read_text(encoding="utf-8"))
+        text = note.read_text(encoding="utf-8")
+        self.assertEqual((text.count("validado_por: André\n"), text.count("\nacrescimo: automático")), (1, 1))
+        reading = re.search(r"SOURCE_READING: (\S+?/evidence-summary\.json)", text)[1]
+        self.assertTrue((self.drive.base / reading).is_file())
+
+    def test_only_a_plain_signature_is_a_validation(self) -> None:
+        for value, state in (("ciclo (automática, ainda não conferida)", note_state.AUTOMATIC), ("", note_state.AUTOMATIC),
+                             (None, note_state.AUTOMATIC), ("André ainda não conferiu", note_state.AUTOMATIC),
+                             ("André (falta ver)", note_state.AUTOMATIC), ("André (aguardando validação)", note_state.AUTOMATIC), ("Andréa", note_state.AUTOMATIC),
+                             ("André", note_state.VALIDATED), ("André, 2026-12-10", note_state.VALIDATED),
+                             ("Claude (conferida com o original em 2026-12-28)", note_state.CHECKED)):
+            self.assertEqual(note_state.signed(value), state, value)
+
+    def test_what_came_after_the_validation_is_never_said_to_be_validated(self) -> None:
+        head = "RECORD_ID: x\nvalidado_por: André\n"
+        checked, automatic = "acrescimo: conferido pelo Claude em 2026-12-28\n", "acrescimo: automático\n"
+        for lines, state in (("", ""), (checked, note_state.ADDED_CHECKED), (automatic, note_state.ADDED),
+                             (checked + automatic, note_state.ADDED)):
+            self.assertEqual(note_state.note_state(head + lines + "\n# T\n"), note_state.VALIDATED + state)
+            line = f"- [T](a.md) [TEST] - {note_state.VALIDATED}{state}"
+            self.assertEqual(note_state.without_layer(line.encode()), b"- [T](a.md) [TEST]")
+
+    def test_new_note_says_where_its_reading_is(self) -> None:
+        picture(self.drop / "a.jpg", "1")
+        self.run_cycle("2026-12-28")
+        found = note_state.header(self.notes()[0].read_text(encoding="utf-8"))
+        self.assertTrue((self.drive.base / found["source_reading"]).is_file())
+        self.assertIn("automática", found["validado_por"])
 
     def test_missing_place_is_created(self) -> None:
         (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
@@ -705,7 +787,7 @@ class ProjectReferenceTests(FlowCase):
         self.projects = self.drive.base.parent / "projects"
         self.drive.write(project_references.MAP, json.dumps({
             "schema_version": 1, "projects": [{"key": "P01", "folder_id": self.GAME, "about": "a game"}],
-            "books": {"folder_id": self.BOOKS}}).encode())
+            "books": {"folder_id": self.BOOKS}, "folder_link": "https://drive.example/{id}"}).encode())
         (self.drop / "post.txt").write_text("Ferramenta Alfa faz agentes de IA e mostra cada passo.")
         self.where, self.prompts = ("P01", 0.9), []
 
@@ -720,6 +802,12 @@ class ProjectReferenceTests(FlowCase):
         return sorted(p for p in self.projects.rglob("*") if p.is_file())
 
     def test_note_of_one_project_is_only_there_and_the_file_leaves(self) -> None:
+        good = self.decide
+        def quoting(item):
+            reply = good(item)
+            reply["decisoes"][0]["record_markdown"] += "- Estado: validada por André.\n"
+            return reply
+        self.decide = quoting
         r = self.run_cycle("2026-12-28")
         self.assertEqual((r["records_created"], r["refs_project"], r["exit_analyzed"], r["exit_unconfirmed"]), (0, 1, 1, 0))
         path, = self.files()
@@ -727,6 +815,18 @@ class ProjectReferenceTests(FlowCase):
         text = path.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# Alfa para agentes") and "post.txt" in text)
         self.assertEqual((self.notes(), self.left()), ([], []))
+        line, = [x for x in (self.drive.base / note_state.MASTER).read_text(encoding="utf-8").splitlines()
+                 if self.GAME in x]
+        self.assertEqual(line, f"- [Alfa para agentes](https://drive.example/{self.GAME}) "
+                               f"`Referências/{path.name}` - automática")
+        kept, = [json.loads(p.read_bytes()) for p in (self.drive.base / project_references.RECEIPTS).glob("*.json")]
+        self.assertTrue((self.drive.base / kept["reading"]).is_file())
+        self.assertEqual([o["name"] for o in kept["origin"]], ["post.txt"])
+        # What the post says about validation is not a validation, and a broken receipt hides nothing.
+        self.assertIn("Estado: validada por André.", text)
+        self.drive.write(project_references.RECEIPTS + "/ruim.json", b'{"state": "DONE"}')
+        self.assertEqual(note_state.project_lines(self.drive.base, "https://drive.example/{id}"), [line])
+        (self.drive.base / project_references.RECEIPTS / "ruim.json").unlink()
         self.assertNotIn(self.GAME, self.prompts[0])
         self.assertNotIn("post.txt", self.prompts[0])
         self.run_cycle("2026-12-29")

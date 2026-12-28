@@ -67,10 +67,10 @@ def load_map(remote: Any) -> dict[str, dict[str, str]]:
     return rows
 
 
-def load_link(remote: Any) -> str:
-    """How a Drive file is opened by ID, kept with the map because it is private."""
+def load_link(remote: Any, key: str = "file_link") -> str:
+    """How a Drive file (or folder) is opened by ID, kept with the map because it is private."""
     raw = remote.read(MAP)
-    link = json.loads(raw).get("file_link", "{id}") if raw else "{id}"
+    link = json.loads(raw).get(key, "{id}") if raw else "{id}"
     if not isinstance(link, str) or link.count("{id}") != 1 or len(link) > 200 or "\n" in link:
         raise ProjectReferenceError("project_map_invalid")
     return link
@@ -169,10 +169,14 @@ class References:
             listed = "\n\n## TEXTO LIDO\n\n" + "\n".join(f"- {t}" for t in lines) if lines else ""
             text = body_of(d["record_markdown"]) + listed + "\n\n## ORIGEM\n\n" + (
                 "\n".join(f"- {n}" for n in names) + "\n" if names else "") + (
-                "- Nota criada pelo ciclo da Technology Library. Ainda não validada por André.\n")
+                "- Nota criada pelo ciclo da Technology Library. Estado: automática, ainda não conferida.\n")
             row = {"schema_version": 1, "item_id": d["item_id"], "key": key,
                    "folder_id": self.map[key]["folder_id"],
-                   "path": path, "text": text}
+                   "path": path, "text": text,
+                   # Where a reviewer finds what this note came from.
+                   "reading": e2.READINGS + by_id[d["item_id"]]["package_id"] + "/evidence-summary.json",
+                   "origin": [{k: o.get(k, "") for k in ("name", "file_id")}
+                              for o in by_id[d["item_id"]].get("origin", [])]}
             self.save(row, "PLANNED")
             self.place(row)
             output.append(self.kept_out(d["item_id"]))

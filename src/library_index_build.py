@@ -40,6 +40,11 @@ LINK_ENTRY_RE = re.compile(
     r"^- \[((?:\\[^\n]|[^\\\[\]])+)\]\(([A-Za-z0-9_/-]+\.md)\)"
     r" \[(REFERENCE|TEST|DEPRECATED)\]$"
 )
+# How checked the note is: a layer note_state.py adds after the entry.
+STATE_SUFFIX = re.compile(
+    r"^(- \[.+\]\(.+\) \[(?:REFERENCE|TEST|DEPRECATED)\])"
+    r" - (?:automática|conferida pelo Claude|validada por André)(?:, com acréscimo (?:automático|conferido pelo Claude))?$"
+)
 LABEL_ESCAPE_RE = re.compile(r"([\\\[\]`*_<>~|&])")
 
 
@@ -218,7 +223,7 @@ def render_entry(record: dict[str, str], directory: str, *, legacy: bool = False
 
 
 def parse_link_entry(line: str, directory: str = "00_LIBRARY") -> tuple[str, str, str, str] | None:
-    match = LINK_ENTRY_RE.fullmatch(line)
+    match = LINK_ENTRY_RE.fullmatch(STATE_SUFFIX.sub(r"\1", line))
     if not match:
         return None
     label, relative, status = match.groups()
@@ -344,7 +349,7 @@ def main() -> int:
     try:
         records = load_records(root, str(args.remote) if args.remote is not None else None)
     except ValueError as exc:
-        print(f"library_index_build_error code={exc}")
+        print("library_index_build_error code=" + str(exc).split(":", 1)[0])  # never a title or a path
         return 2
     if not records:
         print("library_index_build_skip reason=no_records")
@@ -368,7 +373,7 @@ def main() -> int:
             else:
                 write_remote_atomic(str(args.remote), path, content)
         except RuntimeError as exc:
-            print(f"library_index_build_error code={exc} path={path}")
+            print("library_index_build_error code=" + str(exc).split(":", 1)[0])
             return 2
         updated += 1
 

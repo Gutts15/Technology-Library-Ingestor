@@ -22,7 +22,7 @@ from candidate_validator import normalize_title, parse_master_index
 from candidate_transaction_plan import TRANSACTION_PLAN_VERSION
 from e1_lote_prepare import LOTES, Storage, clean_origin
 from e2_gemini_decide import (
-    CUT_NOTICE, DecisionError, lot_digest, strict_json, validate_lote, validate_model_output, was_cut)
+    CUT_NOTICE, READINGS, DecisionError, lot_digest, strict_json, validate_lote, validate_model_output, was_cut)
 from library_index_build import local_record_paths, markdown_link, planned_indexes, validate_record
 
 MAX_DECISIONS_BYTES = 400 * 1024
@@ -103,7 +103,8 @@ def append_verified_claims(original: bytes, claims: list[dict]) -> bytes:
 
 
 VALIDATED_BY_KEY = "validado_por"
-VALIDATED_BY_CYCLE = "validado_por: ciclo"
+VALIDATED_BY_CYCLE = "validado_por: ciclo (automática, ainda não conferida)"
+ADDED_BY_CYCLE = "acrescimo: automático, ainda não conferido (EVIDENCE ADDITIONS)"
 HEADER_LINE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*[ \t]*:")
 
 
@@ -114,7 +115,8 @@ def mark_validated_by_cycle(raw: bytes, *, keep_existing: bool) -> bytes:
     lines). CREATE text is model-authored, so any validado_por it carries is
     discarded and replaced by "ciclo". UPDATE starts from the real canonical
     bytes: an existing, non-empty value (for example "validado_por: André")
-    is kept verbatim and never overwritten. All other lines stay as they are.
+    is kept verbatim and never overwritten. What the cycle adds to such a note
+    is marked as automatic until the next check. All other lines stay as they are.
     """
     lines = raw.decode("utf-8").split("\n")
     end = 0
@@ -122,8 +124,11 @@ def mark_validated_by_cycle(raw: bytes, *, keep_existing: bool) -> bytes:
         end += 1
     found = [i for i in range(end)
              if lines[i].split(":", 1)[0].strip().casefold() == VALIDATED_BY_KEY]
-    if keep_existing and found and lines[found[0]].split(":", 1)[1].strip():
-        return raw
+    value = lines[found[0]].split(":", 1)[1].strip() if keep_existing and found else ""
+    if value:
+        if value.split()[0].casefold() != "ciclo" and ADDED_BY_CYCLE not in lines[:end]:
+            lines.insert(end, ADDED_BY_CYCLE)
+        return "\n".join(lines).encode("utf-8")
     for index in reversed(found):
         del lines[index]
         end -= 1
@@ -131,7 +136,7 @@ def mark_validated_by_cycle(raw: bytes, *, keep_existing: bool) -> bytes:
     return "\n".join(lines).encode("utf-8")
 
 
-def origin_lines(origin: list[dict]) -> list[str]:
+def origin_lines(origin: list[dict], package_id: str) -> list[str]:
     """Where the knowledge came from, readable after the file left DROP_HERE."""
     rows = clean_origin(origin)
     if not rows:
@@ -139,13 +144,14 @@ def origin_lines(origin: list[dict]) -> list[str]:
     joined = {key: ", ".join(dict.fromkeys(r[key] for r in rows if r[key]))
               for key in ("name", "file_id", "dropped")}
     lines = [("SOURCE_FILE", joined["name"]), ("SOURCE_FILE_ID", joined["file_id"]),
-             ("SOURCE_DATE_INGESTED", joined["dropped"])]
+             ("SOURCE_DATE_INGESTED", joined["dropped"]),
+             ("SOURCE_READING", READINGS + package_id + "/evidence-summary.json")]
     return [f"{key}: {value}" for key, value in lines if value]
 
 
-def add_origin(raw: bytes, origin: list[dict], *, action: str) -> bytes:
+def add_origin(raw: bytes, origin: list[dict], package_id: str, *, action: str) -> bytes:
     """Provenance goes in the header of a new record, or under the added claims."""
-    rows = origin_lines(origin)
+    rows = origin_lines(origin, package_id)
     if not rows:
         return raw
     if action == "UPDATE":
@@ -274,7 +280,7 @@ def compile_transaction(root: Path, raw_lote: bytes, lot_relative: str,
                     or (header["TYPE"], normalize_title(header["TITLE"])) in title_keys
                     or (root / target).exists()):
                 raise PreflightError("create_canonical_collision")
-            raw = add_origin(raw, item.get("origin"), action=action)
+            raw = add_origin(raw, item.get("origin"), item["package_id"], action=action)
             base_sha = None
             condition = "TARGET_ABSENT"
             title_keys.add((header["TYPE"], normalize_title(header["TITLE"])))
@@ -297,7 +303,7 @@ def compile_transaction(root: Path, raw_lote: bytes, lot_relative: str,
             # Discard model-written replacement prose. Merge only validated,
             # quote-grounded claims beneath the original canonical bytes.
             raw = append_verified_claims(original, decision["claims"])
-            raw = add_origin(raw, item.get("origin"), action=action)
+            raw = add_origin(raw, item.get("origin"), item["package_id"], action=action)
             if was_cut(item):
                 raw = raw.rstrip(b"\n") + ("\n- " + CUT_NOTICE + "\n").encode("utf-8")
             base_sha = checksum(original)
