@@ -347,6 +347,11 @@ def held_package(kind: str, sha: str, destination: Path, reason: str) -> Extract
                     {"schema_version": 1, "evidence": {}, "warnings": [reason]}, destination, reason)
 
 
+def reading_package(sha: str, reading: dict[str, Any], destination: Path) -> ExtractedSource:
+    """Evidence written by a reviewer, not extracted from a file."""
+    return _package("text", [sha], {"schema_version": 1, "evidence": {"reading": reading}}, destination, None)
+
+
 def _document_text(directory: Path) -> str:
     pieces = []
     for pattern in ("chunks/chunk-*.txt", "sheets/*/chunk-*.jsonl"):
