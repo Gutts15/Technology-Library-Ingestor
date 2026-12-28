@@ -169,10 +169,14 @@ class References:
             listed = "\n\n## TEXTO LIDO\n\n" + "\n".join(f"- {t}" for t in lines) if lines else ""
             text = body_of(d["record_markdown"]) + listed + "\n\n## ORIGEM\n\n" + (
                 "\n".join(f"- {n}" for n in names) + "\n" if names else "") + (
-                "- Nota criada pelo ciclo da Technology Library. Ainda não validada por André.\n")
+                "- Nota criada pelo ciclo da Technology Library. Estado: automática, ainda não conferida.\n")
             row = {"schema_version": 1, "item_id": d["item_id"], "key": key,
                    "folder_id": self.map[key]["folder_id"],
-                   "path": path, "text": text}
+                   "path": path, "text": text,
+                   # Where a reviewer finds what this note came from.
+                   "reading": e2.READINGS + by_id[d["item_id"]]["package_id"] + "/evidence-summary.json",
+                   "origin": [{k: o.get(k, "") for k in ("name", "file_id")}
+                              for o in by_id[d["item_id"]].get("origin", [])]}
             self.save(row, "PLANNED")
             self.place(row)
             output.append(self.kept_out(d["item_id"]))

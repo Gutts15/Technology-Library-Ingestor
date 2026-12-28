@@ -40,6 +40,11 @@ LINK_ENTRY_RE = re.compile(
     r"^- \[((?:\\[^\n]|[^\\\[\]])+)\]\(([A-Za-z0-9_/-]+\.md)\)"
     r" \[(REFERENCE|TEST|DEPRECATED)\]$"
 )
+# How checked the note is: a layer note_state.py adds after the entry.
+STATE_SUFFIX = re.compile(
+    r"^(- \[.+\]\(.+\) \[(?:REFERENCE|TEST|DEPRECATED)\])"
+    r" - (?:automática|conferida pelo Claude|validada por André)(?:, com acréscimo automático)?$"
+)
 LABEL_ESCAPE_RE = re.compile(r"([\\\[\]`*_<>~|&])")
 
 
@@ -218,7 +223,7 @@ def render_entry(record: dict[str, str], directory: str, *, legacy: bool = False
 
 
 def parse_link_entry(line: str, directory: str = "00_LIBRARY") -> tuple[str, str, str, str] | None:
-    match = LINK_ENTRY_RE.fullmatch(line)
+    match = LINK_ENTRY_RE.fullmatch(STATE_SUFFIX.sub(r"\1", line))
     if not match:
         return None
     label, relative, status = match.groups()

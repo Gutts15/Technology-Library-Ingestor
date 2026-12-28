@@ -259,8 +259,8 @@ class E3PreflightTests(unittest.TestCase):
         plan, staged, _, _ = e3.compile_transaction(
             self.root, self.lote_raw, self.path, self.decision_bytes(row))
         merged = staged[plan["items"][0]["content_path"]].decode("utf-8")
-        self.assertIn("TITLE: React Bits\nvalidado_por: ciclo\n# React Bits", merged)
-        self.assertIn(self.original.decode().strip(), merged.replace("validado_por: ciclo\n", "", 1))
+        self.assertIn("TITLE: React Bits\nvalidado_por: ciclo (automática, ainda não conferida)\n# React Bits", merged)
+        self.assertIn(self.original.decode().strip(), merged.replace("validado_por: ciclo (automática, ainda não conferida)\n", "", 1))
         self.assertIn("Standalone export workflow supported", merged)
         self.assertNotIn("Old facts removed", merged)
         self.assertIn("[Agent Tools](../../04_AI_AGENTS/TOOLS/technology-agent-tools.md)", merged)
@@ -292,7 +292,7 @@ class E3PreflightTests(unittest.TestCase):
             self.root, self.lote_raw, self.path, self.decision_bytes(row))
         merged = staged[plan["items"][0]["content_path"]]
         self.assertIn(b"STATUS: REFERENCE", merged)
-        self.assertTrue(merged.replace(b"validado_por: ciclo\n", b"", 1).startswith(base.rstrip(b"\n")))
+        self.assertTrue(merged.replace(b"validado_por: ciclo (autom\xc3\xa1tica, ainda n\xc3\xa3o conferida)\n", b"", 1).startswith(base.rstrip(b"\n")))
         self.assertIn(b"Evidence excerpt", merged)
         self.assertEqual((self.root / self.canonical_path).read_bytes(), base)
 
@@ -303,28 +303,31 @@ class E3PreflightTests(unittest.TestCase):
         plan, staged, _, _ = e3.compile_transaction(
             self.root, self.lote_raw, self.path, self.decision_bytes(row))
         written = staged[plan["items"][0]["content_path"]].decode("utf-8")
-        self.assertIn("TITLE: Pixel Rig Tool\nvalidado_por: ciclo\n# Pixel Rig Tool", written)
+        self.assertIn("TITLE: Pixel Rig Tool\nvalidado_por: ciclo (automática, ainda não conferida)\n# Pixel Rig Tool", written)
         self.assertNotIn("Andr\u00e9", written)
         self.assertEqual(plan["items"][0]["content_sha256"],
                          hashlib.sha256(written.encode("utf-8")).hexdigest())
 
     def test_mark_validated_by_cycle_keeps_andre_on_update(self):
         record = b"RECORD_ID: x\nTITLE: T\nvalidado_por: Andr\xc3\xa9\n\n# T\nvalidado_por: body\n"
-        self.assertEqual(e3.mark_validated_by_cycle(record, keep_existing=True), record)
+        added = record.replace(b"\n\n# T", b"\n" + e3.ADDED_BY_CYCLE.encode() + b"\n\n# T")
+        self.assertEqual(e3.mark_validated_by_cycle(record, keep_existing=True), added)
+        self.assertEqual(e3.mark_validated_by_cycle(added, keep_existing=True), added)
         self.assertEqual(e3.mark_validated_by_cycle(record, keep_existing=False),
-                         b"RECORD_ID: x\nTITLE: T\nvalidado_por: ciclo\n\n# T\nvalidado_por: body\n")
+                         b"RECORD_ID: x\nTITLE: T\nvalidado_por: ciclo (autom\xc3\xa1tica, ainda n\xc3\xa3o conferida)\n\n# T\nvalidado_por: body\n")
         upper = b"RECORD_ID: x\nVALIDADO_POR: Andr\xc3\xa9\n\nbody\n"
-        self.assertEqual(e3.mark_validated_by_cycle(upper, keep_existing=True), upper)
+        self.assertEqual(e3.mark_validated_by_cycle(upper, keep_existing=True),
+                         upper.replace(b"\n\nbody", b"\n" + e3.ADDED_BY_CYCLE.encode() + b"\n\nbody"))
 
     def test_mark_validated_by_cycle_fills_missing_or_empty_value(self):
         self.assertEqual(e3.mark_validated_by_cycle(b"RECORD_ID: x\nTITLE: T\n\nbody\n", keep_existing=True),
-                         b"RECORD_ID: x\nTITLE: T\nvalidado_por: ciclo\n\nbody\n")
+                         b"RECORD_ID: x\nTITLE: T\nvalidado_por: ciclo (autom\xc3\xa1tica, ainda n\xc3\xa3o conferida)\n\nbody\n")
         self.assertEqual(e3.mark_validated_by_cycle(b"RECORD_ID: x\nvalidado_por:\n\nbody\n", keep_existing=True),
-                         b"RECORD_ID: x\nvalidado_por: ciclo\n\nbody\n")
+                         b"RECORD_ID: x\nvalidado_por: ciclo (autom\xc3\xa1tica, ainda n\xc3\xa3o conferida)\n\nbody\n")
         # A claim line in the body never counts as the header flag.
         body_only = b"RECORD_ID: x\n\n- validado_por: Andr\xc3\xa9\n"
         self.assertEqual(e3.mark_validated_by_cycle(body_only, keep_existing=True),
-                         b"RECORD_ID: x\nvalidado_por: ciclo\n\n- validado_por: Andr\xc3\xa9\n")
+                         b"RECORD_ID: x\nvalidado_por: ciclo (autom\xc3\xa1tica, ainda n\xc3\xa3o conferida)\n\n- validado_por: Andr\xc3\xa9\n")
 
     def test_append_update_rejects_claim_with_markdown_injection(self):
         with self.assertRaisesRegex(e3.PreflightError, "update_claim_unsafe"):

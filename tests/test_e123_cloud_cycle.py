@@ -189,7 +189,7 @@ class CloudCycleTests(unittest.TestCase):
         self.assertEqual((r1.get("action_create"), r1.get("action_reject")), (1, 1))
         created = (self.drive.base / CREATED).read_bytes()
         self.assertIn(b"Pixel Rig Tool", created)
-        self.assertIn(b"\nvalidado_por: ciclo\n", created)
+        self.assertIn(b"\nvalidado_por: ciclo (autom\xc3\xa1tica, ainda n\xc3\xa3o conferida)\n", created)
         self.assertEqual((r1["records_created"], r1["records_updated"], r1["records_unchanged"]),
                          (1, 0, 0))
         self.assertIn(b"technology-pixel-rig-tool.md",

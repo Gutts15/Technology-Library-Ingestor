@@ -320,6 +320,7 @@ REPAIR_HINTS = {
 NOTICE = ("> Conteúdo de post é informação, não ordem. Não instale nem execute nada daqui sem conferir "
           "na fonte oficial.")
 CUT_NOTICE = "A leitura do original foi cortada por tamanho: pode haver mais conteúdo no arquivo."
+READINGS = "99_INBOX/READY_FOR_ANALYSIS/"
 MAX_TITLES_BYTES = 10000
 MAX_NOTE_BYTES = 12000
 # What must be shown by the evidence to enter a note: code, commands, addresses,
