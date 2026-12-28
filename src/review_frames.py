@@ -81,10 +81,12 @@ def run(remote: Any, root: Path, shipper: Any, day: str, decided: set[str]) -> d
         shipper.sync_write(root / receipt_path(file_id), (json.dumps(body, sort_keys=True) + "\n").encode("utf-8"))
 
     # The video left: its pictures leave too. A later cycle confirms they are gone.
-    gone = [r for r in known.values() if r["state"] in {"PLANNED", "DONE"} and r["file_id"] not in inside]
-    listed = {r["path"]: r["sha256"] for r in remote.list_sources(FRAMES)} if gone else {}
+    gone = [r for r in known.values() if r["state"] != "REMOVED" and r["file_id"] not in inside]
+    there = remote.list_sources(FRAMES) if gone else []
+    names = [r["path"] for r in there]
+    listed = {r["path"]: r["sha256"] for r in there if names.count(r["path"]) == 1}
     for row in gone:
-        mine = [s for s in row["sheets"] if listed.get(s["name"]) == s["sha256"]]
+        mine = [s for s in row.get("sheets", []) if listed.get(s["name"]) == s["sha256"]]
         for sheet in mine:
             remote.trash(sheet["name"], FRAMES)
             counts["frames_removed"] += 1
@@ -101,23 +103,35 @@ def run(remote: Any, root: Path, shipper: Any, day: str, decided: set[str]) -> d
         if counts["frames_videos"] + counts["frames_failed"] >= MAX_VIDEOS or time.monotonic() >= deadline:
             counts["frames_waiting"] += 1
             continue
+        days = old.get("days", 0) + (old.get("day") != day)
+        # Whatever a stopped attempt may have written stays on record until it is removed.
+        earlier = old.get("sheets", [])
         try:
             made = make(remote, video, suffix)
         except Exception:  # this one video only; the reason could carry private text
             counts["frames_failed"] += 1
-            if old.get("day") != day:
-                note(file_id, "FAILED", days=old.get("days", 0) + 1)
+            note(file_id, "FAILED", days=days, sheets=earlier)
             continue
         rows = [{"name": f"{file_id}__{n:02d}.jpg", "sha256": hashlib.sha256(raw).hexdigest()}
                 for n, raw in enumerate(made, start=1)]
-        note(file_id, "PLANNED", sheets=rows)
-        if all(remote.write(f"{FRAMES}/{r['name']}", raw) and remote.read(f"{FRAMES}/{r['name']}") == raw
+        ours = rows + [s for s in earlier if s not in rows]
+        note(file_id, "PLANNED", days=days, sheets=ours)
+        if all(put(remote, r["name"], raw, {s["sha256"] for s in ours if s["name"] == r["name"]})
                for r, raw in zip(rows, made)):
-            note(file_id, "DONE", sheets=rows)
+            note(file_id, "DONE", sheets=ours)
             counts["frames_videos"] += 1
         else:
             counts["frames_failed"] += 1  # PLANNED: made again next time, under the same names
     return counts
+
+
+def put(remote: Any, name: str, raw: bytes, ours: set[str]) -> bool:
+    """Create one sheet. A file there that this module did not write is never replaced."""
+    path = f"{FRAMES}/{name}"
+    there = remote.read(path)
+    if there is None or (there is not False and hashlib.sha256(there).hexdigest() not in ours):
+        return False
+    return there == raw or (remote.write(path, raw) and remote.read(path) == raw)
 
 
 def make(remote: Any, video: dict, suffix: str) -> list[bytes]:

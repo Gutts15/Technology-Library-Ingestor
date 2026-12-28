@@ -160,8 +160,7 @@ class RcloneRemote:
                    "--ignore-existing", "--stats", "0"], timeout=300)
 
     def list_review(self) -> list[dict[str, Any]]:
-        return [{"id": r["ID"], "path": r["Path"], "size": r.get("Size", -1)} for r in self._list(drop_exit.REVIEW)
-                if isinstance(r, dict) and isinstance(r.get("ID"), str) and isinstance(r.get("Path"), str)]
+        return [r for r in self.list_sources(drop_exit.REVIEW) if r["id"]]
 
     def list_decisions(self) -> list[dict[str, Any]]:
         return self.list_sources(review_decisions.DECISIONS)

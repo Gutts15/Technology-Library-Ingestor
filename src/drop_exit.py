@@ -154,8 +154,8 @@ def plan(root: Path, listing: list[dict[str, Any]]) -> list[dict[str, Any]]:
                      "item_id": item if outcome else None,
                      "record_id": outcome["record_id"] if outcome else None,
                      "settlement": outcome["receipt"] if outcome else None})
-    # Two files with one name cannot be told apart by path: they go together,
-    # and any doubt sends all of them to review.
+    # Two files with one name cannot be told apart by path: they go together, and
+    # different answers send all of them to review (two notes: the safer folder).
     listed: dict[str, int] = {}
     for source in listing:
         listed[source["path"]] = listed.get(source["path"], 0) + 1
@@ -166,11 +166,10 @@ def plan(root: Path, listing: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for path, group in by_path.items():
         if len(group) != listed[path]:
             continue
-        for safer in (TO_REVIEW, KEEP, ANALYZED):
-            if any(row["destination"] == safer for row in group):
-                for row in group:
-                    row["destination"] = safer
-                break
+        answers = {row["destination"] for row in group}
+        if len(answers) > 1:
+            for row in group:
+                row["destination"] = KEEP if answers == {KEEP, ANALYZED} else TO_REVIEW
         output += group
     return output
 
@@ -198,18 +197,24 @@ def proven(root: Path, remote: Any, row: dict) -> bool:
     if row["settlement"]:
         needed.append(row["settlement"])
     if row["record_id"]:
-        record = next((p for p in (root / "00_LIBRARY").rglob("*.md")
-                       if p.read_bytes().startswith(b"RECORD_ID: " + row["record_id"].encode())), None)
-        if record is None:
+        records = [p for p in (root / "00_LIBRARY").rglob("*.md")
+                   if p.read_bytes().split(b"\n", 1)[0].strip() == b"RECORD_ID: " + row["record_id"].encode()]
+        if len(records) != 1:
             return False
-        needed.append(record.relative_to(root).as_posix())
+        needed.append(records[0].relative_to(root).as_posix())
     return all(remote.read(rel) == (root / rel).read_bytes() for rel in needed)
 
 
-def write_state(shipper: Any, root: Path, row: dict, state: str, day: str) -> None:
+def placed(remote: Any, folder: str) -> dict[str, dict[str, Any]]:
+    """What is really in a folder now: Drive ID -> full path and bytes."""
+    return {r["id"]: {"path": folder + "/" + r["path"], "sha256": r["sha256"]}
+            for r in remote.list_sources(folder) if r["id"]}
+
+
+def write_state(shipper: Any, root: Path, row: dict, state: str, day: str, place: str | None = None) -> None:
     body = {"schema_version": 1, "state": state, "day": day, **row}
     if row["destination"] != TRASH:
-        body["review_path"] = review_path(row)
+        body["review_path"] = place or review_path(row)
     path = root / exit_path(row)
     if path.is_file():  # the file left before and came back: the earlier exit stays on record
         old = json.loads(path.read_bytes())
@@ -229,7 +234,7 @@ def planned(root: Path) -> list[dict[str, Any]]:
 
 
 def confirm(root: Path, remote: Any, shipper: Any, rows: list[dict], day: str) -> int:
-    """DONE only for files seen at their destination and gone from the inbox."""
+    """DONE only for the same file and bytes seen at the destination and gone from the inbox."""
     if not rows:
         return 0
     done = 0
@@ -238,12 +243,15 @@ def confirm(root: Path, remote: Any, shipper: Any, rows: list[dict], day: str) -
             time.sleep(CONFIRM_WAIT_SECONDS)
         inbox = {r["id"] for r in remote.list_sources()}
         places = {TO_REVIEW: REVIEW, KEEP: visual_originals.FOLDER, ANALYZED: ANALYZED_FOLDER}
-        seen_at = {where: remote.trashed_ids() if where == TRASH else remote.ids(places[where])
+        seen_at = {where: remote.trashed_ids() if where == TRASH else placed(remote, places[where])
                    for where in {row["destination"] for row in rows}}
         waiting = []
         for row in rows:
-            if row["file_id"] not in inbox and row["file_id"] in seen_at[row["destination"]]:
-                write_state(shipper, root, row, "DONE", day)
+            found = seen_at[row["destination"]]
+            here = found.get(row["file_id"]) if isinstance(found, dict) else None
+            if row["file_id"] not in inbox and (here["sha256"] == row["sha256"] if here
+                                                else row["file_id"] in found):
+                write_state(shipper, root, row, "DONE", day, here and here["path"])
                 done += 1
             else:
                 waiting.append(row)
@@ -332,6 +340,7 @@ def expire(root: Path, remote: Any, shipper: Any, day: str) -> dict[str, int]:
             continue  # a person moved it: theirs now
         sha = row.get("source_sha256", row["sha256"])  # a review receipt's sha256 is the decision's
         if (len(here) != 1 or here[0]["id"] != row["file_id"] or sha is None or here[0]["sha256"] != sha
+                or not (row.get("record_id") or row.get("reason") == project_references.REASON)
                 or not proven(root, remote, row)):
             report["expire_held"] += 1
         elif len(going) < MAX_EXITS:

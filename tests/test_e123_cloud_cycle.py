@@ -36,6 +36,7 @@ class DirRemote:
     def __init__(self, base: Path) -> None:
         self.base = base
         self.fail_writes_after: int | None = None
+        self.changed = ""  # when the files in TO_REVIEW changed; decisions use their own name
         self.writes = 0
 
     def _p(self, rel: str) -> Path:
@@ -53,7 +54,8 @@ class DirRemote:
 
     def list_review(self):
         base = self.base / cycle.drop_exit.REVIEW
-        return [{"id": self._id(f), "path": f.relative_to(base).as_posix(), "size": f.stat().st_size}
+        return [{"id": self._id(f), "path": f.relative_to(base).as_posix(), "size": f.stat().st_size,
+                 "sha256": hashlib.sha256(f.read_bytes()).hexdigest(), "mtime": self.changed}
                 for f in sorted(base.rglob("*")) if f.is_file()]
 
     def list_decisions(self):

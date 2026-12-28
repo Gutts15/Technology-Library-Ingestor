@@ -12,7 +12,8 @@ REVIEW_DECISIONS and this cycle is what acts on it:
   PERGUNTAR  nothing is touched; it is only counted.
 
 The file in TO_REVIEW is never opened or sent anywhere. The newest decision about
-a file wins. Receipts are named by the decision's own SHA-256, so nothing is
+a file wins, even after it was applied or refused; it counts only for the file as
+it was then, so a file changed after its decision waits for a new one. Receipts are named by the decision's own SHA-256, so nothing is
 applied twice; PLANNED is written before a move and DONE after it was seen.
 """
 from __future__ import annotations
@@ -38,7 +39,7 @@ MAX_DECISIONS = 200
 FILE_ID = re.compile(r"^[A-Za-z0-9_-]{4,100}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 URL = re.compile(r"^https://[^\s@<>\"]{4,300}$")
-COUNTS = ("pending", "invalid", "asked", "missing", "to_note", "saved", "not_saved", "unused", "unconfirmed")
+COUNTS = ("pending", "invalid", "asked", "missing", "stale", "to_note", "saved", "not_saved", "unused", "unconfirmed")
 
 
 def text(value: Any, low: int, high: int) -> str | None:
@@ -55,6 +56,7 @@ def parse(raw: Any) -> dict[str, Any] | None:
     if (not isinstance(row, dict) or type(row.get("schema_version")) is not int
             or (row["schema_version"], set(row)) not in ((1, KEYS), (2, KEYS | {VISUAL}))
             or not isinstance(row.get(VISUAL, False), bool)
+            or not isinstance(row["decisao"], str)
             or not isinstance(row["file_id"], str) or not FILE_ID.fullmatch(row["file_id"])
             or row["decisao"] not in CHOICES):
         return None
@@ -103,14 +105,18 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
         if not isinstance(sha, str) or not SHA.fullmatch(sha) or names.count(row["path"]) != 1:
             counts["review_invalid"] += 1
             continue
-        if receipt(root, sha).get("state") in {"DONE", "NOT_SAVED", "INVALID"}:
+        known = receipt(root, sha)
+        if known.get("state") == "INVALID":
+            continue
+        if known.get("state") not in {None, "PLANNED"}:  # applied already: older ones do not come back
+            newest.pop(known.get("file_id"), None)
             continue
         found = parse(remote.read(DECISIONS + "/" + row["path"]) if row["size"] <= MAX_DECISION_BYTES else None)
         if found is None:
             counts["review_invalid"] += 1
             note(shipper, root, sha, "INVALID")
             continue
-        newest[found["file_id"]] = {**found, "sha": sha}
+        newest[found["file_id"]] = {**found, "sha": sha, "mtime": row["mtime"]}
     if not newest:
         return [], counts
     files, rows = waiting(remote), []
@@ -121,6 +127,8 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
             counts["review_asked"] += 1
         elif file_id not in files:
             counts["review_missing"] += 1
+        elif files[file_id]["mtime"] > found["mtime"]:
+            counts["review_stale"] += 1
         else:
             rows.append(found)
             if found["decisao"] == "SERVE" and not (
@@ -132,11 +140,6 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
                 counts["review_to_note"] += 1
     counts["review_pending"] = len(rows)
     return rows, counts
-
-
-def source_sha(remote: Any, path: str) -> str | None:
-    """Bytes of the file being moved, so that its later exit checks the same file."""
-    return next((r["sha256"] for r in remote.list_sources(drop_exit.REVIEW) if r["path"] == path), None)
 
 
 def settled(root: Path, sha: str, outcomes: dict) -> tuple[dict, dict] | None:
@@ -160,7 +163,10 @@ def apply(root: Path, remote: Any, shipper: Any, rows: list[dict], counts: dict[
     for row in rows:
         file, sha = files.get(row["file_id"]), row["sha"]
         if file is None:  # moved by a cycle that stopped before its receipt
-            moved.append((row, receipt(root, sha).get("destination")))
+            moved.append((row, receipt(root, sha)))
+            continue
+        if file["mtime"] > row["mtime"]:
+            counts["review_stale"] += 1
             continue
         if row["decisao"] == "SEM_USO":
             fields = {"destination": drop_exit.TRASH}
@@ -179,17 +185,17 @@ def apply(root: Path, remote: Any, shipper: Any, rows: list[dict], counts: dict[
                 continue
             fields = {**proof, "destination": drop_exit.KEEP if row["visual"] else drop_exit.ANALYZED}
             fields["review_path"] = drop_exit.review_path({**fields, "path": file["path"], "file_id": row["file_id"]})
-            fields["source_sha256"] = source_sha(remote, file["path"])
+        fields["source_sha256"] = file["sha256"]
         note(shipper, root, sha, "PLANNED", file_id=row["file_id"], path=file["path"], day=day, **fields)
-        # Last look right before moving: still the same file at that path.
-        if waiting(remote).get(row["file_id"], {}).get("path") != file["path"]:
+        # Last look right before moving: still the same file and bytes at that path.
+        if file["sha256"] is None or waiting(remote).get(row["file_id"]) != file:
             counts["review_unconfirmed"] += 1
             continue
         if fields["destination"] == drop_exit.TRASH:
             remote.trash(file["path"], drop_exit.REVIEW)
         else:
             remote.move(file["path"], fields["review_path"], drop_exit.REVIEW)
-        moved.append((row, fields["destination"]))
+        moved.append((row, fields))
     for look in range(drop_exit.CONFIRM_LOOKS):  # Drive listings can lag a few seconds
         if not moved:
             break
@@ -197,13 +203,16 @@ def apply(root: Path, remote: Any, shipper: Any, rows: list[dict], counts: dict[
             time.sleep(drop_exit.CONFIRM_WAIT_SECONDS)
         inside, left = {r["id"] for r in remote.list_review()}, []
         seen_at = {drop_exit.TRASH: remote.trashed_ids(drop_exit.REVIEW),
-                   drop_exit.KEEP: remote.ids(visual_originals.FOLDER),
-                   drop_exit.ANALYZED: remote.ids(drop_exit.ANALYZED_FOLDER)}
-        for row, where in moved:
-            if row["file_id"] in seen_at.get(where, ()) and row["file_id"] not in inside:
-                note(shipper, root, row["sha"], "DONE", day=day)
+                   drop_exit.KEEP: drop_exit.placed(remote, visual_originals.FOLDER),
+                   drop_exit.ANALYZED: drop_exit.placed(remote, drop_exit.ANALYZED_FOLDER)}
+        for row, plan in moved:
+            found = seen_at.get(plan.get("destination"), {})
+            here = found.get(row["file_id"]) if isinstance(found, dict) else None
+            if row["file_id"] not in inside and (here["sha256"] == plan.get("source_sha256") if here
+                                                 else row["file_id"] in found):
+                note(shipper, root, row["sha"], "DONE", day=day, **({"review_path": here["path"]} if here else {}))
                 counts["review_unused" if row["decisao"] == "SEM_USO" else "review_saved"] += 1
             else:
-                left.append((row, where))
+                left.append((row, plan))
         moved = left
     counts["review_unconfirmed"] += len(moved)

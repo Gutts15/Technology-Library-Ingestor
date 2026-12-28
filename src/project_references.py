@@ -146,11 +146,10 @@ class References:
         return {}  # the library is the safe place
 
     def separate(self, items: list[dict], decisions: list[dict]) -> list[dict]:
-        decisions = visual_originals.mark(items, decisions, self.api_key, self.counts, self.link)
+        # Asked before the mark, which adds the private name and link of the original.
         notes = [d for d in decisions if d["acao"] == "CREATE"]
-        if not self.map or not notes:
-            return decisions
-        chosen = self.choose(notes)
+        chosen = self.choose(notes) if self.map and notes else {}
+        decisions = visual_originals.mark(items, decisions, self.api_key, self.counts, self.link)
         by_id, output = {i["item_id"]: i for i in items}, []
         for d in decisions:
             key = chosen.get(d["item_id"]) if d["acao"] == "CREATE" else None
@@ -159,7 +158,7 @@ class References:
                 continue
             path = ((BOOKS_FOLDER if key == BOOKS else PROJECT_FOLDER) + "/"
                     + file_name(e2.record_title(d["record_markdown"]), d["item_id"]))
-            if self.remote.project_read(self.map[key]["folder_id"], path) is not False:
+            if seen_there(self.remote, self.map[key]["folder_id"], path) is not False:
                 self.counts["refs_failed"] += 1  # nothing written there: the library keeps the note
                 output.append(d)
                 continue
@@ -187,15 +186,26 @@ class References:
         if row.get("state") == "DONE":
             return
         raw = row["text"].encode("utf-8")
-        there = self.remote.project_read(row["folder_id"], row["path"])
+        there = seen_there(self.remote, row["folder_id"], row["path"])
         if there is False:
-            self.remote.project_create(row["folder_id"], row["path"], raw)
-            there = self.remote.project_read(row["folder_id"], row["path"])
+            try:
+                self.remote.project_create(row["folder_id"], row["path"], raw)
+            except Exception:
+                pass  # the look below says what happened
+            there = seen_there(self.remote, row["folder_id"], row["path"])
         if there != raw:  # unreachable, or something else has that name: never overwrite
             self.counts["refs_failed"] += 1
             return
         self.save(row, "DONE")
         self.counts["refs_books" if row["key"] == BOOKS else "refs_project"] += 1
+
+
+def seen_there(remote: Any, folder_id: str, path: str) -> Any:
+    """project_read, where any failure of that one folder is only "no answer"."""
+    try:
+        return remote.project_read(folder_id, path)
+    except Exception:
+        return None
 
 
 def proven(root: Path, remote: Any, item_id: str) -> bool:
@@ -205,4 +215,4 @@ def proven(root: Path, remote: Any, item_id: str) -> bool:
         return False
     row = json.loads(path.read_bytes())
     return (row.get("state") == "DONE" and remote.read(f"{RECEIPTS}/{item_id}.json") == path.read_bytes()
-            and remote.project_read(row["folder_id"], row["path"]) == row["text"].encode("utf-8"))
+            and seen_there(remote, row["folder_id"], row["path"]) == row["text"].encode("utf-8"))
