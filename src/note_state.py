@@ -28,6 +28,7 @@ AUTOMATIC, CHECKED, VALIDATED = "automática", "conferida pelo Claude", "validad
 ADDED = ", com acréscimo automático"
 # Added after André validated the note, and since then checked by Claude only.
 ADDED_CHECKED = ", com acréscimo conferido pelo Claude"
+MAX_NOTE_BYTES = 1024 * 1024
 KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*:(.*)$")
 # A name alone or with a date. Any other words ("aguardando validação") are not a validation.
 SIGNED = re.compile(r"(?i)^(claude|andr[ée])(?:,? (?:em )?\d[\d/:. -]*"
@@ -119,7 +120,8 @@ def with_layer(root: Path, path: Path, link: str = "{id}", remote: Any = None, l
         note = root / entry[3] if entry else None
         if note is not None and note.is_file():
             text = note.read_text(encoding="utf-8")
-            line += " - " + (AUTOMATIC if header(text).get("record_id") in lowered else note_state(text))
+            unsure = entry[3] in lowered or header(text).get("record_id") in lowered
+            line += " - " + (AUTOMATIC if unsure else note_state(text))
         lines.append(line)
     text = "\n".join(lines)
     notes = project_lines(root, link, remote, lowered) if relative == MASTER else []
@@ -130,8 +132,12 @@ def with_layer(root: Path, path: Path, link: str = "{id}", remote: Any = None, l
 
 def publish(root: Path, remote: Any, shipper: Any, lowered: Any = ()) -> int:
     """Puts the layer on Drive, only where Drive differs. Lowered notes are shown as automatic."""
-    there = {r["path"]: r["sha256"] for r in remote.list_sources(LIBRARY)}
+    there = {r["path"]: r["sha256"] for r in remote.list_texts(LIBRARY, MAX_NOTE_BYTES)}
     link = load_link(remote, "folder_link")  # kept with the private map, never in the code
+    # A note changed on Drive since the cycle read it: its word is not known here.
+    lowered = {*lowered, *(p.relative_to(root).as_posix() for p in (root / LIBRARY).rglob("*.md")
+                           if there.get(p.relative_to(root / LIBRARY).as_posix())
+                           != hashlib.sha256(p.read_bytes()).hexdigest())}
     changed = 0
     for path in indexes(root):
         raw = with_layer(root, path, link, remote, lowered)

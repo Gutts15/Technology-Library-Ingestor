@@ -333,7 +333,8 @@ COMMAND = re.compile(r"\b(?:(?:npm|pnpm|yarn|bun) (?:install|i|add|run|create|ex
 CODE = re.compile(r"`([^`\n]+)`")
 # What may follow a command written without backticks; any other word is part of it.
 AFTER_COMMAND = re.compile(r"(?:(?<!\S[.,;:)])[ \t]+(?!(?:para|e|ou|no|na|em|com|que|se|depois|antes|to|and|or|in|on|for|with|then|from)(?=[\s.,;:()]|$))"
-                           r"(?:[^\s`.,;:()]|\.(?=[\w./\s]))[^\s`]*)+", re.IGNORECASE)
+                           r"(?:[^\s`.,;:()]|\.(?=[\w./\s),;:]|$))[^\s`]*)+", re.IGNORECASE)
+FOLDER = re.compile(r"\s(\.{1,2}/?)$")  # "docker build .": this dot is an argument, not the end of a sentence
 ACCOUNT = re.compile(r"(?<![\w.])@[A-Za-z0-9_.]{3,}")
 REPOSITORY = re.compile(r"(?<![\w./-])(?=[\w./-]*[-_.\d])[A-Za-z0-9][\w.-]+/[A-Za-z0-9][\w.-]+(?![\w/])")
 IDENTIFIER = re.compile(r"(?<![\w@./-])(?:[A-Za-z0-9]*[a-z][A-Z][A-Za-z0-9]*|[A-Za-z]+-\d[\w.]*)(?![\w/])")
@@ -357,6 +358,8 @@ def shown(term: str, text: str) -> bool:
     if not wanted:
         return True
     pattern = r"\s*".join(re.escape(c) for c in wanted)
+    if folder := FOLDER.search(term.strip()):
+        pattern += r"\s+" + re.escape(folder[1]) + r"(?![./])"
     return re.search(r"(?<!\w)" + pattern + r"(?![\w-])" if wanted[0].isalnum() else pattern + r"(?![\w-])",
                      text, re.IGNORECASE) is not None
 
@@ -371,7 +374,8 @@ def foreign_terms(line: str, text: str, *, code: bool = False) -> list[str]:
         for m in COMMAND.finditer(line):
             more = AFTER_COMMAND.match(line, m.end()) if m[0][-1] not in ".,;:)" else None
             if more:
-                found.append(line[m.start():more.end()].rstrip(".,;:)"))
+                whole = line[m.start():more.end()].rstrip(",;:)")
+                found.append(whole if FOLDER.search(whole) else whole.rstrip(".,;:)"))
         if re.search(r"(?i)git|reposit", line):
             found += [m[0] for m in REPOSITORY.finditer(line)]
     return [t for t in found if t.casefold() not in COMMON_NAMES and not shown(t, text)]

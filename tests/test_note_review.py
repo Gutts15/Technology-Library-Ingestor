@@ -201,6 +201,18 @@ class NoteReviewTests(FlowCase):
         self.decide_note(choice="CORRIGIR", text=NEW)
         return master
 
+    def test_word_taken_back_during_the_cycle_never_returns_to_the_index(self) -> None:
+        self.validated_in_index()
+        master, real = self.drive.base / note_state.MASTER, self.drive.pull
+
+        def pull(root):  # André takes his word back right after the cycle read the library
+            real(root)
+            self.path.write_bytes(self.path.read_bytes().replace("validado_por: André\n".encode(), b""))
+        with patch.object(self.drive, "pull", pull):
+            self.assertEqual(self.cycle(), {"stale": 1})
+        self.assertNotIn("validada por André", master.read_text(encoding="utf-8"))
+        self.assertIn("- automática\n", master.read_text(encoding="utf-8"))
+
     def test_note_waits_while_the_index_cannot_drop_the_word_of_andre(self) -> None:
         master, before = self.validated_in_index(), self.text()
         with patch.object(note_state, "publish", side_effect=cycle.CycleError("silent")):

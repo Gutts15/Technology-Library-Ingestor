@@ -296,7 +296,7 @@ class Reviews:
             # The indexes could go on giving André's word to a new text: nothing is written now.
             self.counts["notes_unconfirmed"] += len(about)
             return self.counts
-        self.there = {r["path"]: r for r in self.remote.list_sources(note_state.LIBRARY)}
+        self.there = {r["path"]: r for r in self.remote.list_texts(note_state.LIBRARY, note_state.MAX_NOTE_BYTES)}
         seen: set[str] = set()
         pending: set[str] = set()
         newest: dict[str, str] = {}
