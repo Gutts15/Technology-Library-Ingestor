@@ -79,6 +79,8 @@ def destination(receipt: dict, outcome: dict | None) -> tuple[str, str] | None:
     action, reason = outcome["acao"], outcome["motivo"]
     if action in {"CREATE", "UPDATE", "UNCHANGED"}:
         return TRASH, action
+    if receipt.get("supersedes") and action == "REJECT":
+        return TO_REVIEW, "REJECT_AGAIN"  # read twice because it came back: a person decides
     if action == "REJECT" and reason in CLEAR_REJECTS and outcome["confianca"] >= MIN_REJECT_CONFIDENCE:
         return TRASH, "REJECT_" + reason
     return TO_REVIEW, action + "_" + str(reason)
@@ -158,13 +160,20 @@ def write_state(shipper: Any, root: Path, row: dict, state: str) -> None:
     if row["destination"] == TO_REVIEW:
         body["review_path"] = review_path(row)
     path = root / exit_path(row)
+    if path.is_file():  # the file left before and came back: the earlier exit stays on record
+        old = json.loads(path.read_bytes())
+        earlier = old.pop("earlier", [])
+        if old.get("package_id") != row["package_id"]:
+            earlier.append(old)
+        if earlier:
+            body["earlier"] = earlier
     shipper.sync_write(path, (json.dumps(body, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
 
 
 def planned(root: Path) -> list[dict[str, Any]]:
     base = root / EXITS
     rows = [json.loads(p.read_bytes()) for p in sorted(base.glob("*.json"))] if base.is_dir() else []
-    return [{k: v for k, v in r.items() if k not in {"schema_version", "state", "review_path"}}
+    return [{k: v for k, v in r.items() if k not in {"schema_version", "state", "review_path", "earlier"}}
             for r in rows if r.get("state") == "PLANNED"]
 
 

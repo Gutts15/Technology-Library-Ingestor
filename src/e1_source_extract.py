@@ -47,7 +47,7 @@ AUDIO_SUFFIXES = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wm
 # extractor are re-read exactly once (see e1_source_prepare).
 # v3: the multimodal reader sees pictures/frames, hears audio and reads the
 # screenshots of one post together (see extract_group).
-EXTRACTOR_VERSION = 3
+EXTRACTOR_VERSION = 4
 
 
 class ExtractionError(Exception):
