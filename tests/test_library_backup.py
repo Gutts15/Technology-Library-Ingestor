@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import library_backup as backup  # noqa: E402
 
 
-OWN = "# Nota\n\n- Nota criada pelo ciclo da Technology Library. Estado: automática.\n".encode()
+OWN = "# Nota\n\n## ORIGEM\n\n- a.jpg\n- Nota criada pelo ciclo da Technology Library. Estado: automática.\n".encode()
 
 
 class FakeDrive:
@@ -23,6 +23,8 @@ class FakeDrive:
         self.files: dict[str, bytes] = {}
         self.projects: dict[tuple[str, str], object] = {}
         self.hashes: dict[tuple[str, str], str] = {}
+        self.silent: set[str] = set()
+        self.opened: list[str] = []
 
     def list_sources(self, folder: str) -> list[dict]:
         return [{"path": n[len(folder) + 1:], "size": len(r), "sha256": hashlib.sha256(r).hexdigest()}
@@ -31,11 +33,27 @@ class FakeDrive:
     def read(self, name: str):
         return self.files.get(name, False)
 
-    def project_read(self, folder: str, path: str):
-        return self.projects.get((folder, path), False)
+    def list_texts(self, folder: str, limit: int) -> list[dict]:
+        return self.list_sources(folder)
 
-    def project_sha256(self, folder: str, path: str):
-        return self.hashes.get((folder, path)) or hashlib.sha256(self.projects[(folder, path)]).hexdigest()
+    def project_list(self, folder: str):
+        if folder in self.silent:
+            return None
+        return [{"name": p.split("/")[1], "id": f"id:{f}:{p}", "size": len(r),
+                 "sha256": self.hashes.get((f, p)) or hashlib.sha256(r).hexdigest()}
+                for (f, p), r in self.projects.items()
+                if f == folder and p.count("/") == 1 and p.startswith("Referências/") and p.endswith(".md")]
+
+    def by_id(self, file_id: str):
+        _, folder, path = file_id.split(":")
+        self.opened.append(path)
+        return self.projects[(folder, path)]
+
+
+def kept(name: str, folder: str = "folder", path: str = "") -> str:
+    """The name in the copy."""
+    short = hashlib.sha256(f"id:{folder}:Referências/{path or name}.md".encode()).hexdigest()[:12]
+    return f"Referências/P08/{name} [{short}].md"
 
 
 class BackupTests(unittest.TestCase):
@@ -72,7 +90,7 @@ class BackupTests(unittest.TestCase):
         counts = backup.backup(self.drive, self.repository, "2026-12-28")
         self.assertEqual(counts, {"library": 2, "projects": 1, "foreign": 0, "changed": 1, "restored": 5})
         self.assertEqual(self.copy(), {".gitattributes", "LEIA-ME.md", "00_LIBRARY/MASTER_INDEX.md",
-                                       "00_LIBRARY/A/tool.md", "Referências/P08/Nota (a).md"})
+                                       "00_LIBRARY/A/tool.md", kept("Nota")})
         self.assertEqual(backup.backup(self.drive, self.repository, "2027-01-04")["changed"], 0)
 
     def test_other_files_and_subfolders_are_left_out(self) -> None:
@@ -85,19 +103,21 @@ class BackupTests(unittest.TestCase):
         self.receipt("b", "P08", "Referências/Nota.md", folder="other")
         self.drive.projects[("other", "Referências/Nota.md")] = OWN
         self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["projects"], 2)
-        self.assertLessEqual({"Referências/P08/Nota (a).md", "Referências/P08/Nota (b).md"}, self.copy())
+        self.assertLessEqual({kept("Nota"), kept("Nota", "other")}, self.copy())
 
-    def test_the_short_id_in_the_name_becomes_the_whole_id(self) -> None:
-        self.receipt("4f324939d5d4", "P08", "Referências/Alfa (4f324939).md")
-        self.drive.projects[("folder", "Referências/Alfa (4f324939).md")] = OWN
-        backup.backup(self.drive, self.repository, "2026-12-28")
-        self.assertIn("Referências/P08/Alfa (4f324939d5d4).md", self.copy())
+    def test_renamed_note_and_its_later_edits_are_still_copied(self) -> None:
+        self.drive.projects = {("folder", "Referências/Outro nome.md"): OWN + b"\nEditada depois.\n"}
+        self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["projects"], 1)
+        self.assertIn(kept("Outro nome"), self.copy())
 
-    def test_file_of_the_owner_under_the_name_of_a_note_is_never_copied(self) -> None:
-        self.drive.projects[("folder", "Referências/Nota.md")] = b"# private notes\n"
+    def test_file_of_the_owner_is_never_copied(self) -> None:
+        quoted = b"# private\n\nEla diz: - Nota criada pelo ciclo da Technology Library.\n\n## ORIGEM\n\nminha\n"
+        self.drive.projects = {("folder", "Referências/Nota.md"): quoted,
+                               ("folder", "Referências/Grande.md"): b"x" * (backup.MAX_FILE_BYTES + 1)}
         counts = backup.backup(self.drive, self.repository, "2026-12-28")
-        self.assertEqual((counts["projects"], counts["foreign"]), (0, 1))
-        self.assertNotIn("Referências/P08/Nota (a).md", self.copy())
+        self.assertEqual((counts["projects"], counts["foreign"]), (0, 2))
+        self.assertEqual(self.drive.opened, ["Referências/Nota.md"])  # the big one is not even read
+        self.assertFalse([n for n in self.copy() if n.startswith("Referências/")])
 
     def test_a_note_cut_in_the_middle_is_refused(self) -> None:
         self.drive.hashes[("folder", "Referências/Nota.md")] = "0" * 64
@@ -115,7 +135,7 @@ class BackupTests(unittest.TestCase):
     def test_what_is_not_whole_changes_nothing(self) -> None:
         backup.backup(self.drive, self.repository, "2026-12-28")
         before = self.copy()
-        self.drive.projects[("folder", "Referências/Nota.md")] = None
+        self.drive.silent = {"folder"}
         with self.assertRaisesRegex(backup.BackupError, "^project_folder_silent$"):
             backup.backup(self.drive, self.repository, "2027-01-04")
         self.drive.files = {}
@@ -134,6 +154,33 @@ class BackupTests(unittest.TestCase):
         for path in ("../x.md", "/x.md", "a/.git/x.md", "a/.GIT/x.md", "a\\b.md", ""):
             with self.assertRaises(backup.BackupError):
                 backup.safe(path)
+
+
+class DriveCommandTests(unittest.TestCase):
+    def drive(self, answers: dict[str, tuple[int, bytes]]) -> backup.Drive:
+        drive = backup.Drive("tl:")
+
+        def run(args, data=None, timeout=120):
+            code, out = answers[" ".join(args[:2])]
+            if args[:2] == ["backend", "copyid"] and code == 0:
+                Path(args[4]).write_bytes(out)
+            return subprocess.CompletedProcess(args, code, out, b"")
+        drive._run = run
+        return drive
+
+    def test_only_md_files_are_listed_and_a_silent_folder_is_told_apart(self) -> None:
+        top = json.dumps([{"Name": "Referências"}]).encode()
+        rows = json.dumps([{"Name": "a.md", "ID": "1", "Size": 2, "Hashes": {"sha256": "h"}},
+                           {"Name": "b.md", "ID": "2", "Size": 3}, {"Name": "c.pdf", "ID": "3", "Size": 4}]).encode()
+        listed = self.drive({"lsjson tl:": (0, top), "lsjson tl:Referências": (0, rows)}).project_list("f")
+        self.assertEqual([(r["name"], r["id"], r["sha256"]) for r in listed], [("a.md", "1", "h"), ("b.md", "2", None)])
+        self.assertEqual(self.drive({"lsjson tl:": (0, b"[]")}).project_list("f"), [])
+        self.assertIsNone(self.drive({"lsjson tl:": (1, b"")}).project_list("f"))
+        self.assertIsNone(self.drive({"lsjson tl:": (0, top), "lsjson tl:Referências": (1, b"")}).project_list("f"))
+
+    def test_a_file_is_read_by_its_id(self) -> None:
+        self.assertEqual(self.drive({"backend copyid": (0, b"ok")}).by_id("1"), b"ok")
+        self.assertIsNone(self.drive({"backend copyid": (1, b"")}).by_id("1"))
 
 
 if __name__ == "__main__":

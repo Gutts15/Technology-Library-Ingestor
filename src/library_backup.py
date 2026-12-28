@@ -32,8 +32,8 @@ OWN = {".gitattributes": b"* -text\n", "LEIA-ME.md": (
     "Feita toda semana, só com o texto das notas. A biblioteca de verdade fica no Google Drive.\n\n"
     "- Para recuperar uma nota: abra o arquivo aqui e copie o texto de volta para o Drive.\n"
     "- Para recuperar uma nota apagada ou uma versão antiga: veja o histórico (\"Commits\").\n").encode("utf-8")}
-# The line the cycle writes under ORIGEM in each note of a project folder.
-OWN_NOTE = "Nota criada pelo ciclo da Technology Library.".encode("utf-8")
+# The section the cycle writes at the end of each note of a project folder.
+OWN_NOTE = re.compile(r"(?m)^## ORIGEM[ \t]*$(?:\n(?!#).*)*\n- Nota criada pelo ciclo da Technology Library\.")
 MAX_FILES, MAX_FILE_BYTES = 5000, 1024 * 1024
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # Published by GitHub at https://api.github.com/meta
@@ -45,17 +45,33 @@ class BackupError(Exception):
 
 
 class Drive(RcloneRemote):
-    """The cycle's own connection, plus the hash Drive keeps of a project note."""
+    """The cycle's own connection, plus two ways to read the folder of a project."""
 
-    def project_sha256(self, folder_id: str, relative: str) -> str | None:
-        folder, name = relative.split("/")
-        listed = self._run(["lsjson", "tl:" + folder, "--files-only", "--hash", "--hash-type", "sha256",
-                            "--drive-root-folder-id", folder_id])
+    def project_list(self, folder_id: str) -> list[dict[str, Any]] | None:
+        """The .md files straight in "Referências"; None when the project folder does not answer."""
+        start = ["--files-only", "--drive-skip-gdocs", "--hash", "--hash-type", "sha256",
+                 "--drive-root-folder-id", folder_id]
         try:
-            rows = json.loads(listed.stdout or b"[]") if listed.returncode == 0 else []
-            return next((r["Hashes"]["sha256"] for r in rows if r["Name"] == name), None)
+            top = self._run(["lsjson", "tl:", "--dirs-only", "--drive-root-folder-id", folder_id])
+            if top.returncode != 0:
+                return None
+            if PROJECT_FOLDER not in [r["Name"] for r in json.loads(top.stdout or b"[]")]:
+                return []
+            listed = self._run(["lsjson", "tl:" + PROJECT_FOLDER, *start])
+            if listed.returncode != 0:
+                return None
+            return [{"name": r["Name"], "id": r["ID"], "size": r["Size"],
+                     "sha256": (r.get("Hashes") or {}).get("sha256")}
+                    for r in json.loads(listed.stdout or b"[]") if r["Name"].endswith(".md")]
         except (ValueError, KeyError, TypeError):
             return None
+
+    def by_id(self, file_id: str) -> bytes | None:
+        """One exact file, whatever its name is now."""
+        with tempfile.TemporaryDirectory(prefix="tl-note-") as temp:
+            target = Path(temp) / "note.md"
+            got = self._run(["backend", "copyid", "tl:", file_id, str(target)])
+            return target.read_bytes() if got.returncode == 0 and target.is_file() else None
 
 
 def safe(path: str) -> str:
@@ -67,7 +83,7 @@ def safe(path: str) -> str:
 
 
 def library_notes(remote: Any) -> dict[str, bytes]:
-    rows = [r for r in remote.list_sources(LIBRARY) if r["path"].endswith(".md")]
+    rows = [r for r in remote.list_texts(LIBRARY, MAX_FILE_BYTES) if r["path"].endswith(".md")]
     if not rows:
         raise BackupError("library_empty")  # never a reason to empty the copy
     if len(rows) > MAX_FILES or any(r["size"] > MAX_FILE_BYTES for r in rows):
@@ -81,37 +97,45 @@ def library_notes(remote: Any) -> dict[str, bytes]:
     return out
 
 
-def project_notes(remote: Any) -> tuple[dict[str, bytes], int]:
-    """The notes, and how many files were left out for not being the cycle's own."""
-    out, foreign = {}, 0
+def project_folders(remote: Any) -> dict[str, str]:
+    """Drive folder -> neutral key, for the folders where the cycle has put notes."""
+    folders = {}
     for row in remote.list_sources(RECEIPTS):
         raw = remote.read(f"{RECEIPTS}/{row['path']}")
         if not isinstance(raw, bytes):
             raise BackupError("receipt_not_read")
         try:
             note = json.loads(raw)
-            key, path, folder, state = note["key"], note["path"], note["folder_id"], note["state"]
-            parts = path.split("/")
-            # Exactly what the cycle writes there: one note, straight in the folder.
-            wanted = (state == "DONE" and KEY.fullmatch(key) and len(parts) == 2
-                      and parts[0] == PROJECT_FOLDER and parts[1].endswith(".md"))
+            parts = note["path"].split("/")
+            if (note["state"] == "DONE" and KEY.fullmatch(note["key"]) and len(parts) == 2
+                    and parts[0] == PROJECT_FOLDER and parts[1].endswith(".md")):
+                folders[note["folder_id"]] = note["key"]
         except (ValueError, KeyError, TypeError, AttributeError):
             raise BackupError("receipt_invalid") from None
-        if not wanted:
-            continue
-        there = remote.project_read(folder, path)
-        if there is None:
+    return folders
+
+
+def project_notes(remote: Any) -> tuple[dict[str, bytes], int]:
+    """The cycle's own notes, also when renamed, and how many other .md files were left out."""
+    out, foreign = {}, 0
+    for folder, key in project_folders(remote).items():
+        rows = remote.project_list(folder)
+        if rows is None:
             raise BackupError("project_folder_silent")
-        if there is False:  # removed by the owner
-            continue
-        if len(there) > MAX_FILE_BYTES or hashlib.sha256(there).hexdigest() != remote.project_sha256(folder, path):
-            raise BackupError("project_note_not_read")
-        if OWN_NOTE not in there:  # another file, put there under the same name
-            foreign += 1
-            continue
-        # The whole ID of the receipt: two notes never share a name, and a name never changes.
-        item = row["path"].removesuffix(".json")
-        out[safe(f"{PROJECT_FOLDER}/{key}/{parts[1][:-3].removesuffix(f' ({item[:8]})')} ({item}).md")] = there
+        for row in rows:
+            if row["size"] > MAX_FILE_BYTES:  # the cycle never writes one so big
+                foreign += 1
+                continue
+            raw = remote.by_id(row["id"])
+            if raw is None or len(raw) != row["size"] or (
+                    row["sha256"] and hashlib.sha256(raw).hexdigest() != row["sha256"]):
+                raise BackupError("project_note_not_read")
+            if not OWN_NOTE.search(raw.decode("utf-8", "replace").replace("\r\n", "\n")):
+                foreign += 1
+                continue
+            # Named by the file's own ID on Drive: two notes never share a name.
+            short = hashlib.sha256(row["id"].encode("utf-8")).hexdigest()[:12]
+            out[safe(f"{PROJECT_FOLDER}/{key}/{row['name'][:-3]} [{short}].md")] = raw
     return out, foreign
 
 
@@ -162,7 +186,8 @@ def backup(remote: Any, repository: Repository, day: str) -> dict[str, int]:
         repository.clone(Path(temp) / "restore")
         if restored(Path(temp) / "restore") != {n: hashlib.sha256(r).hexdigest() for n, r in files.items()}:
             raise BackupError("restore_differs")
-    return {"library": len(library), "projects": len(projects), "foreign": foreign, "changed": int(changed), "restored": len(files)}
+    return {"library": len(library), "projects": len(projects), "foreign": foreign,
+            "changed": int(changed), "restored": len(files)}
 
 
 def main() -> int:
