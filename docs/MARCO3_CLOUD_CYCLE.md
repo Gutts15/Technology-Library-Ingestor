@@ -54,6 +54,9 @@ A reviewer leaves one JSON file per waiting file; the cycle applies it once:
 **Exit**
 - Drive trash: became a note, already known, nothing useful (REJECT with confidence of
   0.8 or more), empty media, and the pipeline's own `STAGE*_SYNTHETIC_*` fixtures.
+- `Referências visuais`: the same proof as the trash, but the note is about something to look
+  at (`visual_originals.py`). The file is moved whole and the note has its Drive link. A doubt or
+  no answer keeps the file. Counts: `visual_marked`, `visual_not_asked`, `exit_kept`.
 - `99_INBOX/TO_REVIEW/<KIND>`: HOLD, unsure REJECT, links, unknown or unreadable formats.
 - Stays: not analysed yet, technical failure, or a proof missing on Drive.
 - `99_INBOX/CURATION/DROP_EXITS` keeps one receipt per file: PLANNED before the move,
