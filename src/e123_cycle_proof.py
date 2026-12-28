@@ -53,6 +53,33 @@ def synthetic_picture(directory: Path, name: str, lines: list[str]) -> bytes:
     return path.read_bytes()
 
 
+PROJECT_NOTE = "PROJECT/Referências/Nota (bbbbbbbb).md"
+CORRECTED = "The reviewer compared this note with its original."
+
+
+def seed_note_reviews(remote: cycle.RcloneRemote, prefix: str) -> list[str]:
+    """Two notes, one of the library and one of a project folder, with a correction for each."""
+    old = "# Nota\n\nTexto antigo.\n"
+    if not remote.write(PROJECT_NOTE, old.encode()):
+        raise cycle.CycleError("seed_failed")
+    dirs = json.loads(remote._run(["lsjson", "tl:" + prefix, "--dirs-only"]).stdout or b"[]")
+    folder, = [d["ID"] for d in dirs if d["Name"] == "PROJECT"]
+    path, item = PROJECT_NOTE.partition("/")[2], "b" * 20
+    receipt = {"schema_version": 1, "item_id": item, "key": "P01", "folder_id": folder, "path": path,
+               "text": old, "state": "DONE"}
+    library = {r["path"]: r["mtime"] for r in remote.list_sources("00_LIBRARY")}
+    seed = {f"{cycle.project_references.RECEIPTS}/{item}.json": receipt}
+    for note_id, when, title in (("0123456789abcdef0123", library[PRIOR.partition("/")[2]], "Prior Tool"),
+                                 (item, remote.project_modified(folder, path), "Nota")):
+        seed[f"{cycle.note_review.DECISIONS}/{note_id}.json"] = {
+            "schema_version": 1, "nota_id": note_id, "nota_modificada": when, "decisao": "CORRIGIR",
+            "texto": f"# {title}\n\n## SUMMARY\n{title} retains existing knowledge. {CORRECTED}\n", "motivo": "proof"}
+    for rel, body in seed.items():
+        if not remote.write(rel, json.dumps(body, ensure_ascii=False).encode()):
+            raise cycle.CycleError("seed_failed")
+    return [PRIOR, PROJECT_NOTE]
+
+
 def main() -> int:
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
@@ -87,6 +114,7 @@ def main() -> int:
             raw = json.dumps({"schema_version": 2, "file_id": ids[name], "decisao": choice, **REVIEWED}).encode()
             if not remote.write(rel, raw) or remote.read(rel) != raw:
                 raise cycle.CycleError("seed_failed")
+        corrected = seed_note_reviews(remote, prefix)
         review_frames.MIN_VIDEO_BYTES = 1000  # the synthetic video is small
         today = datetime.now(timezone.utc).date()
         with tempfile.TemporaryDirectory(prefix="tl-proof-") as temp:
@@ -107,6 +135,8 @@ def main() -> int:
         frames = [r["path"] for r in remote.list_sources(review_frames.FRAMES)]
         left = len(remote.list_sources())
         settled = sum(r1["e3"].values())
+        texts = [remote.read(rel) or b"" for rel in corrected]
+        shown = (remote.read("00_LIBRARY/MASTER_INDEX.md") or b"").decode("utf-8")
         actions = {k: v for k, v in r1.items() if k.startswith("action_")}
         print("e123_proof cycle1 extracted=%d held=%d decisions=%d settled=%d writes=%d actions=%s"
               % (r1["e1_extracted"], r1["e1_held"], r1["e2_decisions"], settled,
@@ -128,6 +158,9 @@ def main() -> int:
             "black_only_to_trash": r1["exit_trash"] == 1,
             "review_applied": r1["review_unused"] == 1 and ids["useless.mp4"] in remote.trashed_ids(drop_exit.REVIEW)
             and r1["review_unconfirmed"] == 0,
+            "notes_corrected_once": (r1["notes_corrected"], r2["notes_corrected"], r1["notes_unconfirmed"]) == (2, 0, 0)
+            and all(CORRECTED.encode() in t and b"Claude" in t for t in texts),
+            "state_in_index": shown.count(" - conferida pelo Claude") == 2,
             "frames_made_once": r1["frames_videos"] == 1 and r2["frames_videos"] == 0
             and len(frames) > 1 and all(f.startswith(ids["big.mp4"] + "__") for f in frames),
             "analyzed_expired": len(analyzed) > 0 and r3["expired"] == len(analyzed) and analyzed <= expired,
