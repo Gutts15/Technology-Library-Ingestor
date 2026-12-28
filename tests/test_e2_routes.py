@@ -1,0 +1,94 @@
+"""A slip of the model in the name of a folder never opens a twin of that folder."""
+from __future__ import annotations
+
+import hashlib
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import e2_gemini_decide as e2
+from e1_lote_prepare import LOTES, encode
+
+ROUTES = ["01_GAME_DEVELOPMENT/ANIMATION", "02_WEB_DEVELOPMENT/UI_COMPONENTS", "04_AI_AGENTS/MODELS",
+          "04_AI_AGENTS/WORKFLOWS", "11_GAMING/2_TOOL", "SOURCES/AI_AGENTS"]
+
+
+def fixed(route, record_type="TECHNOLOGY", routes=ROUTES):
+    return e2.fix_route(route, record_type, routes)
+
+
+class FolderNameTests(unittest.TestCase):
+    def test_almost_the_name_of_an_existing_domain_is_that_domain(self):
+        for slip in ("04_AI_AI_AGENTS", "04_AI_AGENT", "05_AI_AGENTS", "04_AGENTS_AI", "04_AI_AGNETS",
+                     "04_AI_AGEENTS", "AI_AI_AGENTS"):
+            with self.subTest(slip=slip):
+                self.assertEqual(fixed(slip + "/WORKFLOWS"), "04_AI_AGENTS/WORKFLOWS")
+
+    def test_almost_the_name_of_an_existing_category_is_that_category(self):
+        for slip in ("WORKFLOW", "WORKFLOWS_WORKFLOWS", "WORKFLWOS", "WORKFLOWWS"):
+            with self.subTest(slip=slip):
+                self.assertEqual(fixed("04_AI_AGENTS/" + slip), "04_AI_AGENTS/WORKFLOWS")
+        self.assertEqual(fixed("04_AI_AI_AGENTS/MODEL"), "04_AI_AGENTS/MODELS")
+
+    def test_a_category_is_compared_only_inside_its_own_domain(self):
+        self.assertEqual(fixed("02_WEB_DEVELOPMENT/WORKFLOW"), "02_WEB_DEVELOPMENT/WORKFLOW")
+
+    def test_what_exists_stays_even_beside_a_twin(self):
+        routes = [*ROUTES, "04_AI_AI_AGENTS/WORKFLOWS"]
+        for route in routes[:-2] + routes[-1:]:
+            with self.subTest(route=route):
+                self.assertEqual(fixed(route, routes=routes), route)
+
+    def test_a_different_subject_still_gets_its_own_folder(self):
+        for route in ("12_MUSIC_PRODUCTION/MIXING", "05_AI_MODELS/VISION", "12_GAMES/CODE",
+                      "03_DEVELOPMENT/TOOLS", "11_GAMING/3_TOOL", "01_GAME_DEVELOPMENT/3D_ANIMATION",
+                      "02_WEB_DEVELOPMENT/UX_COMPONENTS", "04_AI_AGENTS/MODALS"):
+            with self.subTest(route=route):
+                self.assertEqual(fixed(route), route)
+
+    def test_an_empty_library_takes_any_name(self):
+        self.assertEqual(fixed("04_AI_AI_AGENTS/WORKFLOWS", routes=[]), "04_AI_AI_AGENTS/WORKFLOWS")
+
+    def test_sources_go_on_as_before(self):
+        self.assertEqual(fixed("SOURCES/AI_AGENT", "SOURCE"), "SOURCES/AI_AGENT")
+        # A note that is no source is never led into SOURCES by a similar name.
+        self.assertEqual(fixed("12_SOURCE/X"), "12_SOURCE/X")
+
+
+class TwoNotesOfOneLotTests(unittest.TestCase):
+    def test_the_second_note_uses_the_folder_the_first_one_opens(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = e2.DecisionStore(Path(temp))
+            items = []
+            for n in "12":
+                pid, rev, sha = "0" * 19 + n, "0" * 19 + "3", n * 64
+                items.append({
+                    "item_id": hashlib.sha256(f"e1|{pid}|{rev}|{sha}".encode()).hexdigest()[:20],
+                    "package_id": pid, "revision_key": rev, "evidence_sha256": sha, "kind": "text",
+                    "evidence_assessment": {"state": "ELIGIBLE"}, "matches": [],
+                    "evidence_compact": {"evidence": {"samples": ["um resumo de teste"]}}})
+            store.create(LOTES + "/2026-10-27/lote.json", encode({
+                "schema_version": 1, "lote_id": "2026-10-27-01", "created_at_utc": "2026-10-27T10:00:00+00:00",
+                "created_date_brt": "2026-10-27", "status": "PRONTO", "itens": items,
+                "items_sha256": hashlib.sha256(encode(items)).hexdigest()}))
+            names = iter(("05_DATA_SCIENCE/CHARTS", "05_DATA_DATA_SCIENCE/CHART"))
+
+            def ask(item, *_, **__):
+                return {"decisoes": [{
+                    "item_id": item["item_id"], "acao": "CREATE", "motivo": None, "confianca": 0.9,
+                    "record_type": "PATTERN", "route": next(names), "target_record_id": None,
+                    "record_markdown": "TITLE: Resumo\n# Resumo\n\n## SUMMARY\nUm resumo de teste.\n",
+                    "claims": [{"text": "Fato", "evidence_quote": "um resumo de teste"}]}]}
+
+            with patch.object(e2, "MIN_CALL_GAP_SECONDS", 0), patch.object(e2, "ask_gemini", side_effect=ask):
+                self.assertEqual(e2.decide(store, api_key="k", apply=True), (2, 1))
+            rows = e2.strict_json(store.read(LOTES + "/2026-10-27/decisoes.json"))["decisoes"]
+            self.assertEqual([r["route"] for r in rows], ["05_DATA_SCIENCE/CHARTS"] * 2)
+            self.assertIn("DOMAIN: 05_DATA_SCIENCE\nCATEGORY: CHARTS\n", rows[1]["record_markdown"])
+
+
+if __name__ == "__main__":
+    unittest.main()
