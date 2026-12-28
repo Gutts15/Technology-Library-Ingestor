@@ -863,6 +863,7 @@ class Answers:
         self.root, self.write = root, write
         self.path: Path | None = None
         self.lot, self.rows = "", {}
+        self.confirmed = True  # False from the start of a write until it was read back
         self.counts = {"e2_answers_saved": 0, "e2_answers_reused": 0}
 
     def open(self, relative: str, raw: bytes) -> None:
@@ -877,7 +878,9 @@ class Answers:
             self.rows = {k: v for k, v in data["answers"].items() if isinstance(v, dict)}
 
     def save(self) -> None:
+        self.confirmed = False
         self.write(self.path, encode({"schema_version": 1, "lote_sha256": self.lot, "answers": self.rows}))
+        self.confirmed = True
 
     def ask(self, question: dict, api_key: str, deadline: float) -> dict:
         key = lot_digest(encode({"model": MODEL, "request": request_body(question)}))
@@ -891,7 +894,7 @@ class Answers:
 
     def forget(self) -> None:
         """Kept, an answer that stops the lot would stop it in every cycle."""
-        if self.rows:
+        if self.rows and self.confirmed:  # never a second write after an uncertain one
             self.rows = {}
             self.save()
 

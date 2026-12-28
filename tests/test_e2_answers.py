@@ -149,6 +149,27 @@ class AnswerTests(cloud.CloudCycleTests):
         r = self.run_with("2026-11-02", self.model())
         self.assertEqual((r["e2_answers_reused"], r["e2_decisions"]), (1, 3))
 
+    def test_nothing_is_written_again_after_a_save_that_was_not_confirmed(self):
+        self.drop_all()
+        real_read, real_write, writes = self.drive.read, self.drive.write, []
+
+        def write(rel, raw):
+            if rel.startswith(e2.ANSWERS):
+                writes.append(raw)
+            return real_write(rel, raw)
+
+        def read(rel):
+            if rel.startswith(e2.ANSWERS) and len(writes) == 2:
+                raise TimeoutError
+            return real_read(rel)
+        with patch.object(self.drive, "write", side_effect=write), patch.object(self.drive, "read", side_effect=read):
+            with self.assertRaises(TimeoutError):
+                self.run_with("2026-11-01", self.model())
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(self.decisions(), [])
+        r = self.run_with("2026-11-02", self.model())
+        self.assertEqual((r["e2_answers_reused"], r["e2_decisions"]), (2, 3))
+
     def test_only_a_known_service_failure_keeps_the_answers(self):
         self.drop_all()
         for code, kept in (("model_quota_blocked", 2), ("model_network_failed", 2), ("model_http_blocked_529", 2),
