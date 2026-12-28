@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from library_index_build import STATE_SUFFIX, markdown_link, parse_link_entry
-from project_references import RECEIPTS, load_link
+from project_references import RECEIPTS, load_link, seen_there
 
 LIBRARY = "00_LIBRARY"
 MASTER = LIBRARY + "/MASTER_INDEX.md"
@@ -89,7 +89,7 @@ def strip_local(root: Path) -> None:
             path.write_bytes(plain)
 
 
-def project_lines(root: Path, link: str) -> list[str]:
+def project_lines(root: Path, link: str, remote: Any = None) -> list[str]:
     lines = []
     for path in (root / RECEIPTS).glob("*.json"):
         try:
@@ -99,14 +99,19 @@ def project_lines(root: Path, link: str) -> list[str]:
             title = re.search(r"(?m)^# (.+)$", row["text"])
             name = title[1].strip() if title else row["path"].rsplit("/", 1)[-1]
             # The state comes from the receipt: the text may quote anything it was read from.
+            state = signed(row.get("validado_por"))
+            if state != AUTOMATIC and remote is not None:
+                there = seen_there(remote, row["folder_id"], row["path"])
+                if there is not None and there != row["text"].encode("utf-8"):
+                    state = AUTOMATIC  # changed by hand: nobody checked this version
             lines.append(f"- {markdown_link(name, link.replace('{id}', row['folder_id']))} `{row['path']}` - "
-                         + signed(row.get("validado_por")))
+                         + state)
         except (ValueError, KeyError, TypeError):
             continue  # one unreadable receipt never hides the other notes
     return sorted(lines, key=str.casefold)
 
 
-def with_layer(root: Path, path: Path, link: str = "{id}") -> bytes:
+def with_layer(root: Path, path: Path, link: str = "{id}", remote: Any = None) -> bytes:
     relative = path.relative_to(root).as_posix()
     lines = []
     for line in without_layer(path.read_bytes()).decode("utf-8").split("\n"):
@@ -116,7 +121,7 @@ def with_layer(root: Path, path: Path, link: str = "{id}") -> bytes:
             line += " - " + note_state(note.read_text(encoding="utf-8"))
         lines.append(line)
     text = "\n".join(lines)
-    notes = project_lines(root, link) if relative == MASTER else []
+    notes = project_lines(root, link, remote) if relative == MASTER else []
     if notes:
         text += PROJECT_NOTES + "\n" + "\n".join(notes) + "\n"
     return text.encode("utf-8")
@@ -128,7 +133,7 @@ def publish(root: Path, remote: Any, shipper: Any) -> int:
     link = load_link(remote, "folder_link")  # kept with the private map, never in the code
     changed = 0
     for path in indexes(root):
-        raw = with_layer(root, path, link)
+        raw = with_layer(root, path, link, remote)
         if there.get(path.relative_to(root / LIBRARY).as_posix()) != hashlib.sha256(raw).hexdigest():
             shipper.sync_write(path, raw)
             changed += 1

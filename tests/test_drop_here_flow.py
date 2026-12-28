@@ -325,6 +325,7 @@ class DropHereFlowTests(FlowCase):
                           ("npm install react lodash express", True),
                           ("npm install pacote on-finished", True),
                           ("docker run --name web nginx:alpine", True), ("(docker run --name web nginx)", False),
+                          ("docker run --name web nginx -v ./dados:/dados", True),
                           ("docker run --name web nginx, depois", False),
                           ("npm install pacote para instalar", False), ("npm install pacote.", False),
                           ("npm install pacote", False)):
