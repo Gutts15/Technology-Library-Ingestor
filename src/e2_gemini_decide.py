@@ -686,7 +686,8 @@ def route_part(text: str) -> str:
 
 
 def singular(word: str) -> str:
-    return word[:-1] if len(word) > 3 and word.endswith("S") else word
+    # An acronym such as HTTPS has no vowel, and its S is no plural.
+    return word[:-1] if len(word) > 3 and word.endswith("S") and re.search("[AEIOUY]", word) else word
 
 
 def slipped(left: str, right: str) -> bool:
@@ -704,16 +705,23 @@ def slipped(left: str, right: str) -> bool:
 
 def almost_same(left: str, right: str) -> bool:
     """The same words in the same order, but for repeated words, plurals and slips."""
-    words = [list(dict.fromkeys(map(singular, name.split("_")))) for name in (left, right)]
+    words = [re.sub(r"\b(\w+(?: \w+)*)(?: \1\b)+", r"\1", " ".join(map(singular, name.split("_")))).split(" ")
+             for name in (left, right)]
     return len(words[0]) == len(words[1]) and all(a == b or slipped(a, b) for a, b in zip(*words))
 
 
 def known_folder(name: str, existing: list[str], compared: Any = str) -> str:
-    """The existing folder this name almost spells (04_AI_AI_AGENTS -> 04_AI_AGENTS), or the name itself."""
-    if name in existing:
+    """The existing folder this name almost spells (04_AI_AI_AGENTS -> 04_AI_AGENTS), or the name itself.
+
+    Between several, the one with the same number; when that does not tell, nothing is guessed.
+    """
+    if name in existing or len(name) > 100:
         return name
-    exact = [e for e in existing if compared(e) == compared(name)]
-    return min(exact or [e for e in existing if almost_same(compared(e), compared(name))] or [name])
+    found = ({e for e in existing if compared(e) == compared(name)}
+             or {e for e in existing if almost_same(compared(e), compared(name))})
+    if len(found) > 1:
+        found = {e for e in found if e[:3] == name[:3] and compared(e) != e}
+    return found.pop() if len(found) == 1 else name
 
 
 def fix_route(route: Any, record_type: Any, routes: list[str]) -> Any:
