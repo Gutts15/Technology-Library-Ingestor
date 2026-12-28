@@ -299,6 +299,32 @@ class DropHereFlowTests(FlowCase):
         self.assertIn("- Exporta tudo em PDF", note)
         self.assertEqual(note.count("retains existing knowledge"), 1)  # the repeated claim did not stop the new one
 
+    def test_answer_about_a_note_it_did_not_see_is_not_accepted(self) -> None:
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        self.decide = lambda item: create(item, "Ferramenta Alfa", "Ferramenta Alfa faz agentes")
+        self.run_cycle("2026-12-28")
+        prior, asked = "0123456789abcdef0123", []
+        (self.drop / "b.txt").write_text("A ferramenta anterior exporta tudo em PDF e guarda o que existe.\n")
+
+        def ask(item):
+            other = next(k for k in item["library_titles"] if k != prior)
+            asked.append(item.get("existing_note") or "")
+            return decision(item, "UNCHANGED", "NO_NEW_INFORMATION",
+                            target_record_id=other if len(asked) == 1 else prior)
+
+        self.decide = ask
+        self.run_cycle("2026-12-29")
+        self.assertEqual(len(asked), 3)
+        self.assertIn("Alfa", asked[1])
+        self.assertIn("retains existing knowledge", asked[2])  # the one it ended up pointing at
+
+    def test_every_word_of_a_command_is_checked(self) -> None:
+        seen = "Rode npm install pacote e pronto"
+        for line, bad in (("npm install pacote outro", True), ("`npm install pacote outro`", True),
+                          ("npm install pacote para instalar", False), ("npm install pacote.", False),
+                          ("npm install pacote", False)):
+            self.assertEqual(bool(e2.foreign_terms(line, seen)), bad, line)
+
     def test_nothing_new_points_at_the_note(self) -> None:
         (self.drop / "a.txt").write_text("A ferramenta anterior guarda o que existe, como sempre.\n")
         self.decide = lambda item: decision(item, "UNCHANGED", "NO_NEW_INFORMATION",
