@@ -51,6 +51,7 @@ import review_decisions
 import review_frames
 import visual_originals
 from candidate_production_coordinator import read_state, release_prewrite_abort
+from e2_gemini_decide import ANSWERS
 from e1_lote_prepare import FILE_ROOT, LOTES
 from e1_source_extract import CLEARED_MARK, INSTAGRAM_MARK, MAX_INPUT_BYTES
 from e3_lote_state import related_paths
@@ -74,6 +75,7 @@ MIRROR_FILTER = [
     "+ /" + review_frames.RECEIPTS + "/**",
     "+ /" + note_review.RECEIPTS + "/**",
     "+ /" + note_state.VALIDATIONS + "/**",
+    "+ /" + ANSWERS + "/**",
     "+ /99_INBOX/READY_FOR_ANALYSIS/*/evidence-summary.json",
     "- **",
 ]
@@ -532,7 +534,7 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
               pull: bool = True, report: dict[str, Any] | None = None,
               reader: Any = None, exits: str = "off") -> dict[str, Any]:
     """One E1->E2->E3 cycle. `root` must be an empty dir outside any git checkout."""
-    from e2_gemini_decide import DecisionStore, decide
+    from e2_gemini_decide import Answers, DecisionStore, decide
 
     if not coordinator.startswith("drive-lease:tl:"):
         raise CycleError("coordinator_must_be_drive_lease")
@@ -597,8 +599,18 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
             if report["notes_corrected"] or report["notes_checked"]:
                 show_states(root, remote, shipper)
                 note_state.strip_local(root)
-        count, written = decide(DecisionStore(root), responses=responses,
-                                api_key=api_key, apply=True, references=references)
+        answers = Answers(root, shipper.sync_write)
+        try:
+            count, written = decide(DecisionStore(root), responses=responses, api_key=api_key,
+                                    apply=True, references=references, answers=answers)
+        except CycleError:
+            raise  # Drive's fault: the answers are as good as before
+        except Exception as exc:
+            if not str(exc).startswith("model_"):  # not the model service's fault either
+                answers.forget()
+            raise
+        finally:
+            report.update(answers.counts)
         if references is not None:
             report.update(references.counts)
         report["e2_decisions"], report["e2_written"] = count, written
