@@ -170,7 +170,8 @@ class RcloneRemote:
 
     def list_texts(self, folder: str, limit: int) -> list[dict[str, Any]]:
         """list_sources for small texts. Drive gives no hash for files made by some
-        apps, the reviewer's among them: those are fetched and hashed here."""
+        apps, the reviewer's among them: those are fetched and hashed here. One that
+        did not come whole is "unread": it may be the newest word about something."""
         rows = self.list_sources(folder)
         bare = [r for r in rows if r["sha256"] is None and 0 <= r["size"] <= limit]
         if bare:
@@ -179,10 +180,12 @@ class RcloneRemote:
                 names.write_text("".join(r["path"] + "\n" for r in bare), encoding="utf-8")
                 self._run(["copy", self.base + folder, str(there), "--files-from-raw", str(names),
                            "--stats", "0"], timeout=300)
-                for row in bare:  # one that did not come stays without a hash
-                    raw = (there / row["path"]).read_bytes() if (there / row["path"]).is_file() else b""
-                    if len(raw) == row["size"]:
+                for row in bare:
+                    raw = (there / row["path"]).read_bytes() if (there / row["path"]).is_file() else None
+                    if raw is not None and len(raw) == row["size"]:
                         row["sha256"] = hashlib.sha256(raw).hexdigest()
+                    else:
+                        row["unread"] = True
         return rows
 
     def list_sources(self, folder: str = DROP) -> list[dict[str, Any]]:

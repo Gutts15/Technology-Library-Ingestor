@@ -505,16 +505,16 @@ class ListTextsTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, b"", b"")
 
         remote._run = run
-        out = [r["sha256"] for r in remote.list_texts("folder", 100)]
+        out = [r["sha256"] or r.get("unread", False) for r in remote.list_texts("folder", 100)]
         self.assertEqual(asked, ["b.json\n"])  # only the small ones without a hash are fetched
         return out
 
     def test_missing_hash_is_made_from_the_bytes(self) -> None:
-        self.assertEqual(self.listed(b"12345"), ["a" * 64, hashlib.sha256(b"12345").hexdigest(), None])
+        self.assertEqual(self.listed(b"12345"), ["a" * 64, hashlib.sha256(b"12345").hexdigest(), False])
 
-    def test_file_that_did_not_come_whole_stays_without_a_hash(self) -> None:
-        self.assertEqual(self.listed(None), ["a" * 64, None, None])
-        self.assertEqual(self.listed(b"123"), ["a" * 64, None, None])
+    def test_file_that_did_not_come_whole_is_unread(self) -> None:
+        self.assertEqual(self.listed(None), ["a" * 64, True, False])
+        self.assertEqual(self.listed(b"123"), ["a" * 64, True, False])
 
 
 if __name__ == "__main__":

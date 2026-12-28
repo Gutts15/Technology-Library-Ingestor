@@ -107,6 +107,14 @@ class NoteReviewTests(FlowCase):
         self.assertEqual(self.cycle(), {"checked": 1, "superseded": 1})
         self.assertIn("retains existing knowledge", self.text())
 
+    def test_decision_that_was_not_fetched_never_lets_an_older_one_act(self) -> None:
+        self.decide_note("a", "CORRIGIR", NEW)
+        self.decide_note("b")
+        real = self.drive.list_texts
+        lost = lambda *a: [r if r["path"] == "a.json" else {**r, "sha256": None, "unread": True} for r in real(*a)]
+        with patch.object(self.drive, "list_texts", lost):
+            self.assertEqual((self.cycle(), self.states()), ({"unread": 1}, []))
+
     def test_edit_made_during_the_cycle_is_never_written_over(self) -> None:
         self.decide_note(choice="CORRIGIR", text=NEW)
         real = self.drive.read

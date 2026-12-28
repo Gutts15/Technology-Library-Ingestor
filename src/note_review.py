@@ -269,7 +269,11 @@ class Reviews:
 
     def run(self) -> dict[str, int]:
         waiting = []
-        for row in self.remote.list_texts(DECISIONS, MAX_DECISION_BYTES):
+        rows = self.remote.list_texts(DECISIONS, MAX_DECISION_BYTES)
+        if unread := sum(r.get("unread", False) for r in rows):
+            self.counts["notes_unread"] += unread  # they may be the newest words: decide nothing now
+            return self.counts
+        for row in rows:
             sha = row["sha256"]
             if not isinstance(sha, str) or not SHA.fullmatch(sha):
                 self.counts["notes_invalid"] += 1
