@@ -169,9 +169,11 @@ class Reviews:
         return json.loads(path.read_bytes()) if path.is_file() else None
 
     def unchanged(self, choice: dict, path: str, row: dict | None, old: bytes) -> bool | None:
-        """Still the version the reviewer read? None when a project folder does not answer."""
+        """Still the version the reviewer read? None when Drive did not tell."""
         if row is None:
             seen = self.there.get(path.removeprefix(note_state.LIBRARY + "/"))
+            if seen is not None and seen["sha256"] is None:
+                return None  # not read whole this time: the decision waits
             return (seen is not None and seen["sha256"] == sha256(old)
                     and same_time(seen["mtime"], choice["nota_modificada"]))
         try:

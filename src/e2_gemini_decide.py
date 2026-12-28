@@ -335,7 +335,8 @@ CODE = re.compile(r"`([^`\n]+)`")
 AFTER_COMMAND = re.compile(r"(?:(?:(?<=\s\.\.)|(?<!\S[.,;:)]))[ \t]+(?!(?:para|e|ou|no|na|em|com|que|se|depois|antes|to|and|or|in|on|for|with|then|from)(?=[\s.,;:()]|$))"
                            r"[^\s`,;:()][^\s`]*)+", re.IGNORECASE)
 MARKS = ",;:)!?\"'”’]"  # what a sentence may put after a command
-FOLDER = re.compile(r"\s(\.{1,2}/?)$")  # "docker build .": this dot is an argument, not the end of a sentence
+# "docker build .", "--prefix /", "~/", "../..": a last word made of signs only is an argument.
+FOLDER = re.compile(r"\s(?!\.{3,}$)[.~/\\*]+$")
 ACCOUNT = re.compile(r"(?<![\w.])@[A-Za-z0-9_.]{3,}")
 REPOSITORY = re.compile(r"(?<![\w./-])(?=[\w./-]*[-_.\d])[A-Za-z0-9][\w.-]+/[A-Za-z0-9][\w.-]+(?![\w/])")
 IDENTIFIER = re.compile(r"(?<![\w@./-])(?:[A-Za-z0-9]*[a-z][A-Z][A-Za-z0-9]*|[A-Za-z]+-\d[\w.]*)(?![\w/])")
@@ -355,17 +356,18 @@ def without_screen_ocr(compact: dict) -> dict:
 def shown(term: str, text: str) -> bool:
     """The term is in the evidence as written; only case and line breaks may differ."""
     wanted = " ".join(re.sub(r"^(?:https?://)?(?:www\.)?", "", term.strip(), flags=re.IGNORECASE).split())
-    wanted = wanted.rstrip(" .,;:!?/")
+    folder = FOLDER.search(wanted.rstrip(MARKS))
+    wanted = wanted.rstrip(MARKS if folder else " .,;:!?/")
     if not wanted:
         return True
     # The words of a command stay apart as they are; only the end of a line may fall inside one.
     inside = r"(?:[ \t]*\n[ \t]*)?" if " " in wanted else r"\s*"
     pattern = r"\s+".join(inside.join(re.escape(c) for c in word) for word in wanted.split())
-    if folder := FOLDER.search(term.strip().rstrip(MARKS)):
-        pattern += r"\s+" + re.escape(folder[1]) + r"(?![./])"
+    if folder:
+        pattern += r"(?![.~/\\*])"
     if " " in wanted:
-        # The last argument ends there: "react" is not shown by "react@18" nor by "react[all]".
-        pattern += r"(?=$|[\s`\"'“”‘’)\]};!?…|]|[.,:/](?!\w))"
+        # The last argument ends there: "react" is not shown by "react@18", "react[all]" nor "react!=18".
+        pattern += r"(?=$|[\s`\"'“”‘’)\]};…|]|[.,:/!?](?![\w=]))"
     return re.search(r"(?<!\w)" + pattern + r"(?![\w-])" if wanted[0].isalnum() else pattern + r"(?![\w-])",
                      text, re.IGNORECASE) is not None
 

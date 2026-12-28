@@ -353,8 +353,15 @@ class DropHereFlowTests(FlowCase):
                       "e npm install lodash: fim")), bad, line)
         for line, seen in (("npm install .., depois", "npm install react"), ("npm install react .!", "npm install react"),
                            ("pip install requests", "pip install requests[socks]"),
+                           ("pip install requests", "pip install requests!=2.32.0"),
+                           ("npm install react --prefix /", "npm install react --prefix /tmp"),
+                           ("npm install react --prefix ~/", "npm install react --prefix ~/tmp"),
+                           ("npm install ../..", "npm install .."), ("npm install ..", "npm install ../.."),
                            ("npm install react", "npm install react,vue"), ("npm install react", "npm install react~18")):
             self.assertTrue(e2.foreign_terms(line, seen), line)
+        for line in ("npm install react --prefix /", "npm install react --prefix ~/", "npm install ../..",
+                     "pip install requests!"):
+            self.assertFalse(e2.foreign_terms(line, f"Rode {line} e pronto"), line)
 
     def test_nothing_new_points_at_the_note(self) -> None:
         (self.drop / "a.txt").write_text("A ferramenta anterior guarda o que existe, como sempre.\n")

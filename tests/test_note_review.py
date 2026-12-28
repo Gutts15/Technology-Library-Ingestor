@@ -123,6 +123,15 @@ class NoteReviewTests(FlowCase):
         with patch.object(self.drive, "list_texts", twins):
             self.assertEqual((self.cycle(), self.states()), ({"unread": 2}, []))
 
+    def test_decision_waits_when_the_note_was_not_read(self) -> None:
+        self.decide_note()
+        real = self.drive.list_texts
+        silent = lambda folder, limit: [
+            {**r, "sha256": None, "unread": True} if folder == note_state.LIBRARY else r for r in real(folder, limit)]
+        with patch.object(self.drive, "list_texts", silent):
+            self.assertEqual((self.cycle(), self.states()), ({"unconfirmed": 1}, []))
+        self.assertEqual(self.cycle(), {"checked": 1})
+
     def test_two_decisions_under_one_name_hold_their_own_note_only(self) -> None:
         for note_id, expected in ((PRIOR_ID, {"unread": 2}), ("f" * 20, {"unread": 2, "corrected": 1})):
             self.setUp()
