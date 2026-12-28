@@ -686,21 +686,19 @@ def route_part(text: str) -> str:
 
 
 def singular(word: str) -> str:
-    # An acronym such as HTTPS has no vowel, and its S is no plural.
-    return word[:-1] if len(word) > 3 and word.endswith("S") and re.search("[AEIOUY]", word) else word
+    """Without the S of a plural. HTTPS (no vowel), CANVAS, ANALYSIS, CORPUS and ACCESS have none."""
+    return word[:-1] if len(word) > 3 and re.search("[AEIOUY].*[^AIUS]S$", word) else word
 
 
 def slipped(left: str, right: str) -> bool:
-    """One letter too many, missing or swapped with the next, inside a word of five letters or more.
-
-    Anything else may be another word: CHAT and CHART, MODEL and MODAL, PLAYER and LAYER, IMAGE and IMAGER.
-    """
-    short, long = sorted((left, right), key=len)
-    if len(short) < 5 or not (short + long).isalpha():
+    """A letter typed twice, or two neighbours swapped. Any other difference may be another word,
+    such as TRACING and TRACKING or MODEL and MODAL."""
+    if min(len(left), len(right)) < 5 or not (left + right).isalpha():
         return False
-    if len(short) == len(long):
-        return any(short[:i] + short[i + 1] + short[i] + short[i + 2:] == long for i in range(len(short) - 1))
-    return any(long[:i] + long[i + 1:] == short for i in range(1, len(long) - 1))
+    if len(left) != len(right):
+        return re.sub(r"(.)\1+", r"\1", left) == re.sub(r"(.)\1+", r"\1", right)
+    apart = [i for i, (a, b) in enumerate(zip(left, right)) if a != b]
+    return len(apart) == 2 and apart[1] == apart[0] + 1 and left[apart[0]:apart[1] + 1] == right[apart[0]:apart[1] + 1][::-1]
 
 
 def almost_same(left: str, right: str) -> bool:
@@ -717,6 +715,7 @@ def known_folder(name: str, existing: list[str], compared: Any = str) -> str:
     """
     if name in existing or len(name) > 100:
         return name
+    existing = [e for e in existing if len(e) <= 100]
     found = ({e for e in existing if compared(e) == compared(name)}
              or {e for e in existing if almost_same(compared(e), compared(name))})
     if len(found) > 1:

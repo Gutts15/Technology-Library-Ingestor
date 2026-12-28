@@ -48,12 +48,14 @@ class FolderNameTests(unittest.TestCase):
                       "02_WEB_DEVELOPMENT/UX_COMPONENTS", "04_AI_AGENTS/MODALS", "04_AI_AGENTS/IMAGE_TO_TEXT",
                       "11_GAMING/32_BIT", "11_GAMING/10800P", "02_WEB_DEVELOPMENT/LAYERS",
                       "02_WEB_DEVELOPMENT/CHARTS", "02_WEB_DEVELOPMENT/FORUMS", "02_WEB_DEVELOPMENT/PAINTER",
-                      "02_WEB_DEVELOPMENT/HTTPS", "04_AI_AGENTS/TEXT_TO_IMAGE_TO_TEXT"):
+                      "02_WEB_DEVELOPMENT/HTTPS", "02_WEB_DEVELOPMENT/CANVAS",
+                      "02_WEB_DEVELOPMENT/TRACING", "02_WEB_DEVELOPMENT/TRACKINGS_AND_LOGS", "04_AI_AGENTS/TEXT_TO_IMAGE_TO_TEXT"):
             with self.subTest(route=route):
                 self.assertEqual(fixed(route, routes=[
                     *ROUTES, "04_AI_AGENTS/TEXT_TO_IMAGE", "11_GAMING/16_BIT", "11_GAMING/1080P",
                     "02_WEB_DEVELOPMENT/PLAYERS", "02_WEB_DEVELOPMENT/CHATS", "02_WEB_DEVELOPMENT/FORMS",
-                    "02_WEB_DEVELOPMENT/PAINTE", "02_WEB_DEVELOPMENT/HTTP"]), route)
+                    "02_WEB_DEVELOPMENT/PAINTE", "02_WEB_DEVELOPMENT/HTTP",
+                    "02_WEB_DEVELOPMENT/CANVA", "02_WEB_DEVELOPMENT/TRACKING"]), route)
 
     def test_research_is_protected_too(self):
         self.assertEqual(fixed("RESEARCH/WORKFLOW", routes=["RESEARCH/WORKFLOWS"]), "RESEARCH/WORKFLOWS")
@@ -67,6 +69,8 @@ class FolderNameTests(unittest.TestCase):
         for route in ("", "/", "_/_", "04_", "04_AI_AI_AGENTS", "04_/X", "A" * 30000 + "/" + "AB_" * 30000):
             with self.subTest(route=route[:20]):
                 fixed(route, routes=[*ROUTES, "04_AI_AGENTS", "04_AI_AGENTS/X/Y"])
+        long = "04_AI_AGENTS/" + "AB_" * 30000 + "C"
+        self.assertEqual(fixed("04_AI_AGENTS/WORKFLOW", routes=[*ROUTES, long]), "04_AI_AGENTS/WORKFLOWS")
 
     def test_an_empty_library_takes_any_name(self):
         self.assertEqual(fixed("04_AI_AI_AGENTS/WORKFLOWS", routes=[]), "04_AI_AI_AGENTS/WORKFLOWS")
