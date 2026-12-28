@@ -43,7 +43,7 @@ LINK_ENTRY_RE = re.compile(
 # How checked the note is: a layer note_state.py adds after the entry.
 STATE_SUFFIX = re.compile(
     r"^(- \[.+\]\(.+\) \[(?:REFERENCE|TEST|DEPRECATED)\])"
-    r" - (?:automática|conferida pelo Claude|validada por André)(?:, com acréscimo automático)?$"
+    r" - (?:automática|conferida pelo Claude|validada por André)(?:, com acréscimo (?:automático|conferido pelo Claude))?$"
 )
 LABEL_ESCAPE_RE = re.compile(r"([\\\[\]`*_<>~|&])")
 

@@ -26,6 +26,8 @@ LIBRARY = "00_LIBRARY"
 MASTER = LIBRARY + "/MASTER_INDEX.md"
 AUTOMATIC, CHECKED, VALIDATED = "automática", "conferida pelo Claude", "validada por André"
 ADDED = ", com acréscimo automático"
+# Added after André validated the note, and since then checked by Claude only.
+ADDED_CHECKED = ", com acréscimo conferido pelo Claude"
 KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*:(.*)$")
 # A name alone or with a date. Any other words ("aguardando validação") are not a validation.
 SIGNED = re.compile(r"(?i)^(claude|andr[ée])(?:,? (?:em )?\d[\d/:. -]*"
@@ -54,7 +56,16 @@ def signed(value: Any) -> str:
 def note_state(text: str) -> str:
     keys = header(text)
     state = signed(keys.get("validado_por"))
-    return state + (ADDED if state != AUTOMATIC and keys.get("acrescimo") else "")
+    if state == AUTOMATIC:
+        return state
+    added = []
+    for line in text.split("\n"):
+        match = KEY_LINE.match(line)
+        if not match:
+            break
+        if match[1].casefold() == "acrescimo" and match[2].strip():
+            added.append(match[2].strip().startswith("conferido pelo Claude"))
+    return state + ("" if not added else ADDED_CHECKED if all(added) else ADDED)
 
 
 def indexes(root: Path) -> list[Path]:

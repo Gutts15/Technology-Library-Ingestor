@@ -319,11 +319,13 @@ class DropHereFlowTests(FlowCase):
         self.assertIn("retains existing knowledge", asked[2])  # the one it ended up pointing at
 
     def test_every_word_of_a_command_is_checked(self) -> None:
-        seen = "Rode npm install pacote e pronto. Depois npm install react lodash"
+        seen = "Rode npm install pacote e pronto. Depois npm install react lodash e docker run --name web nginx"
         for line, bad in (("npm install pacote outro", True), ("`npm install pacote outro`", True),
                           ("npm install pacote e pronto", False), ("npm install react lodash", False),
                           ("npm install react lodash express", True),
                           ("npm install pacote on-finished", True),
+                          ("docker run --name web nginx:alpine", True), ("(docker run --name web nginx)", False),
+                          ("docker run --name web nginx, depois", False),
                           ("npm install pacote para instalar", False), ("npm install pacote.", False),
                           ("npm install pacote", False)):
             self.assertEqual(bool(e2.foreign_terms(line, seen)), bad, line)
@@ -366,6 +368,15 @@ class DropHereFlowTests(FlowCase):
                              ("André", note_state.VALIDATED), ("André, 2026-12-10", note_state.VALIDATED),
                              ("Claude (conferida com o original em 2026-12-28)", note_state.CHECKED)):
             self.assertEqual(note_state.signed(value), state, value)
+
+    def test_what_came_after_the_validation_is_never_said_to_be_validated(self) -> None:
+        head = "RECORD_ID: x\nvalidado_por: André\n"
+        checked, automatic = "acrescimo: conferido pelo Claude em 2026-12-28\n", "acrescimo: automático\n"
+        for lines, state in (("", ""), (checked, note_state.ADDED_CHECKED), (automatic, note_state.ADDED),
+                             (checked + automatic, note_state.ADDED)):
+            self.assertEqual(note_state.note_state(head + lines + "\n# T\n"), note_state.VALIDATED + state)
+            line = f"- [T](a.md) [TEST] - {note_state.VALIDATED}{state}"
+            self.assertEqual(note_state.without_layer(line.encode()), b"- [T](a.md) [TEST]")
 
     def test_new_note_says_where_its_reading_is(self) -> None:
         picture(self.drop / "a.jpg", "1")
