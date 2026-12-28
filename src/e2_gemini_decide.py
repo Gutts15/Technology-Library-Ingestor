@@ -838,6 +838,17 @@ def paced_ask(item: dict, api_key: str, deadline: float) -> dict:
                 raise
 
 
+SERVICE_FAILURES = {"model_server_failed", "model_network_failed", "model_deadline_exceeded",
+                    "model_quota_blocked", "model_payment_blocked", "model_access_blocked",
+                    "model_unavailable", "model_cycle_budget_exceeded"}
+
+
+def service_failure(exc: Exception) -> bool:
+    """The model service (or the time of the cycle) failed, not an answer already given."""
+    return isinstance(exc, DecisionError) and (
+        str(exc) in SERVICE_FAILURES or re.fullmatch(r"model_http_blocked_5[0-9]{2}", str(exc)) is not None)
+
+
 class Answers:
     """What the model already answered about the lot in hand, kept on Drive.
 
@@ -961,6 +972,8 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
                 reanalyse.append(item["item_id"])
             replies.append(decision)
         if references is not None:
+            # The whole lot must be valid before a project folder gets its note.
+            build_decision_file(raw, relative, {"decisoes": replies})
             replies = references.separate(lote["itens"], replies)
         responses = {"decisoes": replies}
     else:

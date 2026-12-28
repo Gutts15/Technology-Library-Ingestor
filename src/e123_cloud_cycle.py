@@ -534,7 +534,7 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
               pull: bool = True, report: dict[str, Any] | None = None,
               reader: Any = None, exits: str = "off") -> dict[str, Any]:
     """One E1->E2->E3 cycle. `root` must be an empty dir outside any git checkout."""
-    from e2_gemini_decide import Answers, DecisionStore, decide
+    from e2_gemini_decide import Answers, DecisionStore, decide, service_failure
 
     if not coordinator.startswith("drive-lease:tl:"):
         raise CycleError("coordinator_must_be_drive_lease")
@@ -606,7 +606,7 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
         except CycleError:
             raise  # Drive's fault: the answers are as good as before
         except Exception as exc:
-            if not str(exc).startswith("model_"):  # not the model service's fault either
+            if not service_failure(exc):
                 answers.forget()
             raise
         finally:

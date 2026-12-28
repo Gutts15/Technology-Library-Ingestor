@@ -131,8 +131,10 @@ class AnswerTests(cloud.CloudCycleTests):
         self.drop("a-new.txt", NOTES["a-new.txt"])
         r1 = self.run_with("2026-11-01", self.model(answer=lambda *a: {"decisoes": []}))
         self.assertEqual(r1["action_hold"], 1)
+        first = len(self.calls)
         r2 = self.run_with("2026-11-02", self.model())
-        self.assertEqual(r2["e2_answers_reused"], 0)
+        self.assertEqual((r2["e2_answers_reused"], len(self.calls) - first), (0, 1))
+        self.assertEqual((r2["e2_decisions"], r2["action_create"]), (1, 1))
 
     def test_an_uncertain_save_stops_the_cycle_and_the_next_one_goes_on(self):
         self.drop_all()
@@ -146,6 +148,40 @@ class AnswerTests(cloud.CloudCycleTests):
         self.assertEqual(self.decisions(), [])
         r = self.run_with("2026-11-02", self.model())
         self.assertEqual((r["e2_answers_reused"], r["e2_decisions"]), (1, 3))
+
+    def test_only_a_known_service_failure_keeps_the_answers(self):
+        self.drop_all()
+        for code, kept in (("model_quota_blocked", 2), ("model_network_failed", 2), ("model_http_blocked_529", 2),
+                           ("model_http_blocked_400", 0), ("model_worker_failed", 0)):
+            with self.subTest(code=code):
+                self.calls.clear()
+                for path in self.saved():
+                    path.unlink()
+                with patch.object(e2, "QUOTA_RETRY_WAIT_SECONDS", 0), self.assertRaisesRegex(DecisionError, code):
+                    self.run_with("2026-11-01", self.model(down_after=2, code=code))
+                self.assertEqual(len(json.loads(self.saved()[0].read_bytes())["answers"]), kept)
+        self.assertFalse(e2.service_failure(DecisionError("model_prompt_oversize")))
+
+    def test_the_lot_is_checked_before_a_project_folder_gets_a_note(self):
+        self.drop_all()
+        placed = []
+
+        class References:
+            def resume(self, item):
+                return None
+
+            def separate(self, items, replies):
+                placed.append(len(replies))
+                return replies
+
+        with self.assertRaises(DecisionError):
+            self.run_with("2026-11-01", self.model(down_after=0))
+        store = e2.DecisionStore(self.tmp / f"mirror-{self.runs}")
+        with patch.object(e2, "ask_gemini", side_effect=self.model()), \
+                patch.object(e2, "build_decision_file", side_effect=DecisionError("decision_file_too_large")):
+            with self.assertRaisesRegex(DecisionError, "decision_file_too_large"):
+                e2.decide(store, api_key="test", apply=True, references=References())
+        self.assertEqual(placed, [])
 
     def test_time_running_out_also_keeps_the_answers(self):
         self.drop_all()
