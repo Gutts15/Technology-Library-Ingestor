@@ -135,10 +135,12 @@ def settled(root: Path, sha: str, outcomes: dict) -> tuple[dict, dict] | None:
         return None
     package = json.loads(path.read_bytes())["package_id"]
     envelope = json.loads((root / e1_source_prepare.FILE_ROOT / f"{package}.json").read_bytes())
-    outcome = outcomes.get(e1_source_prepare.item_key(envelope))
+    item = e1_source_prepare.item_key(envelope)
+    outcome = outcomes.get(item)
     if outcome is None:
         return None
-    return outcome, {"sha256": sha, "settlement": outcome["receipt"], "record_id": outcome["record_id"]}
+    return outcome, {"sha256": sha, "settlement": outcome["receipt"], "record_id": outcome["record_id"],
+                     "item_id": item, "reason": outcome["motivo"]}
 
 
 def apply(root: Path, remote: Any, shipper: Any, rows: list[dict], counts: dict[str, int]) -> None:

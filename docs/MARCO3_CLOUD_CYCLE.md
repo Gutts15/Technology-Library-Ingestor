@@ -18,6 +18,20 @@ existing engines:
    using the Drive lease (`drive-lease:tl:99_INBOX/CURATION/COORDINATOR`).
 6. **Exit** (`drop_exit.py`): analysed files leave `DROP_HERE` (see "Exit" below).
 
+### Notes for one project (`project_references.py`)
+
+After E2 writes new notes, one extra question decides where they live. A private
+map on Drive names the projects; code, tests and logs never do. A note that
+serves one project only becomes a new file in that project's own subfolder and
+the library decision is `UNCHANGED / PROJECT_REFERENCE`. Doubt, or no answer,
+means the library. Existing project files are never edited, moved or removed.
+
+### Review decisions (`review_decisions.py`)
+
+A reviewer leaves one JSON file per waiting file; the cycle applies it once:
+`SERVE` (its text becomes a note, then the file goes to the Drive trash),
+`SEM_USO` (moved to a subfolder of `TO_REVIEW`) or `PERGUNTAR` (nothing).
+
 **Reading** (`media_prepare.py`, `media_reader.py`)
 - The free Gemini tier receives the picture itself, 8 to 16 video frames plus the
   sound track, the audio, or the text of a long document. Short text needs no model.
