@@ -651,10 +651,16 @@ LIBRARY_FAULTS = {"canonical_index_stale", "canonical_inventory_missing", "maste
 HOLD_CODES: dict[str, int] = {}
 
 
+def decision_rows(reply: dict) -> Any:
+    """One decision given without its list is that one decision, checked like any other."""
+    rows = reply["decisoes"]
+    return [rows] if isinstance(rows, dict) else rows
+
+
 def _record_fault(reply: Any) -> str:
     """Which fixed rule a CREATE/UPDATE broke (labels only, no content)."""
     try:
-        d = reply["decisoes"][0]
+        d = decision_rows(reply)[0]
     except (KeyError, IndexError, TypeError):
         return "shape"
     c = d.get("confianca")
@@ -752,11 +758,14 @@ def single_decision(item: dict, reply: Any, routes: list[str], records: dict[str
                     *, last: bool = False) -> dict:
     if not isinstance(reply, dict) or set(reply) != {"decisoes"}:
         raise DecisionError("model_contract_invalid")
-    rows = reply["decisoes"]
+    rows = decision_rows(reply)
     if not isinstance(rows, list) or len(rows) != 1:
         raise DecisionError("model_item_count_invalid")
     if isinstance(rows[0], dict) and rows[0].get("motivo") == "PROJECT_REFERENCE":
         raise DecisionError("nonwrite_decision_invalid")
+    if isinstance(rows[0], dict) and any(
+            not isinstance(rows[0].get(k), (str, type(None))) for k in DECISION_KEYS - {"confianca", "claims"}):
+        raise DecisionError("decision_fields_invalid")
     d = validate_decision(item, finalize_record(item, rows[0], routes, records))
     if d["acao"] not in {"CREATE", "UPDATE"}:
         return d
