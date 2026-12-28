@@ -349,7 +349,7 @@ def main() -> int:
     try:
         records = load_records(root, str(args.remote) if args.remote is not None else None)
     except ValueError as exc:
-        print(f"library_index_build_error code={exc}")
+        print("library_index_build_error code=" + str(exc).split(":", 1)[0])  # never a title or a path
         return 2
     if not records:
         print("library_index_build_skip reason=no_records")
@@ -373,7 +373,7 @@ def main() -> int:
             else:
                 write_remote_atomic(str(args.remote), path, content)
         except RuntimeError as exc:
-            print(f"library_index_build_error code={exc} path={path}")
+            print("library_index_build_error code=" + str(exc).split(":", 1)[0])
             return 2
         updated += 1
 

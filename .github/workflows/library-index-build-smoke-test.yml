@@ -94,7 +94,7 @@ jobs:
           set -e
           echo "${OUT}"
           test "${RC}" -eq 2
-          grep -q 'library_index_build_error code=duplicate_canonical_title:TECHNOLOGY:Figma' <<<"${OUT}"
+          grep -q 'library_index_build_error code=duplicate_canonical_title' <<<"${OUT}"
           rm "${TL_ROOT}/00_LIBRARY/02_WEB_DEVELOPMENT/UI_COMPONENTS/technology-figma.md"
 
       - name: Reject path/header mismatch
@@ -108,7 +108,7 @@ jobs:
           set -e
           echo "${OUT}"
           test "${RC}" -eq 2
-          grep -q 'library_index_build_error code=record_path:' <<<"${OUT}"
+          grep -q 'library_index_build_error code=record_path' <<<"${OUT}"
 
       - name: Empty library is a safe skip
         run: |

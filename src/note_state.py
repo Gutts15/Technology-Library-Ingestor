@@ -26,9 +26,9 @@ LIBRARY = "00_LIBRARY"
 MASTER = LIBRARY + "/MASTER_INDEX.md"
 AUTOMATIC, CHECKED, VALIDATED = "automática", "conferida pelo Claude", "validada por André"
 ADDED = ", com acréscimo automático"
-BY = {"claude": CHECKED, "andré": VALIDATED, "andre": VALIDATED}
 KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*:(.*)$")
-PROJECT_STATE = re.compile(r"(?m)^- (?:Nota criada pelo ciclo da Technology Library\. )?Estado: ([^,.\n]+)")
+# A name alone, or with a date or a remark in brackets. Any other sentence is not a validation.
+SIGNED = re.compile(r"(?i)^(claude|andr[ée])(?:,? (?:em )?\d[\d/:. -]*|\s*\([^()]*\))?\.?$")
 PROJECT_NOTES = "\n## NOTAS EM PASTAS DE PROJETO\n"
 FOLDER_LINK = "https://drive.google.com/drive/folders/"
 
@@ -44,15 +44,17 @@ def header(text: str) -> dict[str, str]:
     return found
 
 
+def signed(value: Any) -> str:
+    match = SIGNED.match(value) if isinstance(value, str) else None
+    if not match or re.search(r"(?i)\b(?:não|nao|sem|falta|pendente)\b", value):
+        return AUTOMATIC
+    return CHECKED if match[1].casefold() == "claude" else VALIDATED
+
+
 def note_state(text: str) -> str:
     keys = header(text)
-    state = BY.get((keys.get("validado_por", "").split() or [""])[0].casefold(), AUTOMATIC)
+    state = signed(keys.get("validado_por"))
     return state + (ADDED if state != AUTOMATIC and keys.get("acrescimo") else "")
-
-
-def project_state(text: str) -> str:
-    found = PROJECT_STATE.findall(text)
-    return found[-1] if found and found[-1] in {CHECKED, VALIDATED} else AUTOMATIC
 
 
 def indexes(root: Path) -> list[Path]:
@@ -79,13 +81,17 @@ def strip_local(root: Path) -> None:
 def project_lines(root: Path) -> list[str]:
     lines = []
     for path in (root / RECEIPTS).glob("*.json"):
-        row = json.loads(path.read_bytes())
-        if row.get("state") != "DONE":
-            continue
-        title = re.search(r"(?m)^# (.+)$", row["text"])
-        name = title[1].strip() if title else row["path"].rsplit("/", 1)[-1]
-        lines.append(f"- {markdown_link(name, FOLDER_LINK + row['folder_id'])} `{row['path']}` - "
-                     + project_state(row["text"]))
+        try:
+            row = json.loads(path.read_bytes())
+            if row["state"] != "DONE":
+                continue
+            title = re.search(r"(?m)^# (.+)$", row["text"])
+            name = title[1].strip() if title else row["path"].rsplit("/", 1)[-1]
+            # The state comes from the receipt: the text may quote anything it was read from.
+            lines.append(f"- {markdown_link(name, FOLDER_LINK + row['folder_id'])} `{row['path']}` - "
+                         + signed(row.get("validado_por")))
+        except (ValueError, KeyError, TypeError):
+            continue  # one unreadable receipt never hides the other notes
     return sorted(lines, key=str.casefold)
 
 

@@ -330,6 +330,14 @@ class DropHereFlowTests(FlowCase):
         reading = re.search(r"SOURCE_READING: (\S+?/evidence-summary\.json)", text)[1]
         self.assertTrue((self.drive.base / reading).is_file())
 
+    def test_only_a_plain_signature_is_a_validation(self) -> None:
+        for value, state in (("ciclo (automática, ainda não conferida)", note_state.AUTOMATIC), ("", note_state.AUTOMATIC),
+                             (None, note_state.AUTOMATIC), ("André ainda não conferiu", note_state.AUTOMATIC),
+                             ("André (falta ver)", note_state.AUTOMATIC), ("Andréa", note_state.AUTOMATIC),
+                             ("André", note_state.VALIDATED), ("André, 2026-12-10", note_state.VALIDATED),
+                             ("Claude (conferida com o original em 2026-12-28)", note_state.CHECKED)):
+            self.assertEqual(note_state.signed(value), state, value)
+
     def test_new_note_says_where_its_reading_is(self) -> None:
         picture(self.drop / "a.jpg", "1")
         self.run_cycle("2026-12-28")
@@ -752,6 +760,12 @@ class ProjectReferenceTests(FlowCase):
         return sorted(p for p in self.projects.rglob("*") if p.is_file())
 
     def test_note_of_one_project_is_only_there_and_the_file_leaves(self) -> None:
+        good = self.decide
+        def quoting(item):
+            reply = good(item)
+            reply["decisoes"][0]["record_markdown"] += "- Estado: validada por André.\n"
+            return reply
+        self.decide = quoting
         r = self.run_cycle("2026-12-28")
         self.assertEqual((r["records_created"], r["refs_project"], r["exit_analyzed"], r["exit_unconfirmed"]), (0, 1, 1, 0))
         path, = self.files()
@@ -766,6 +780,11 @@ class ProjectReferenceTests(FlowCase):
         kept, = [json.loads(p.read_bytes()) for p in (self.drive.base / project_references.RECEIPTS).glob("*.json")]
         self.assertTrue((self.drive.base / kept["reading"]).is_file())
         self.assertEqual([o["name"] for o in kept["origin"]], ["post.txt"])
+        # What the post says about validation is not a validation, and a broken receipt hides nothing.
+        self.assertIn("Estado: validada por André.", text)
+        self.drive.write(project_references.RECEIPTS + "/ruim.json", b'{"state": "DONE"}')
+        self.assertEqual(note_state.project_lines(self.drive.base), [line])
+        (self.drive.base / project_references.RECEIPTS / "ruim.json").unlink()
         self.assertNotIn(self.GAME, self.prompts[0])
         self.assertNotIn("post.txt", self.prompts[0])
         self.run_cycle("2026-12-29")
