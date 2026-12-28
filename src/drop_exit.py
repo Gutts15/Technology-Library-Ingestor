@@ -313,14 +313,16 @@ def expire(root: Path, remote: Any, shipper: Any, day: str) -> dict[str, int]:
     import review_decisions
     report = {"expired": 0, "expire_held": 0}
     limit = (date.fromisoformat(day) - timedelta(days=ANALYZED_DAYS)).isoformat()
-    due = []
+    due, resting = [], []
     for folder in (EXITS, review_decisions.RECEIPTS):
         for path in sorted((root / folder).glob("*.json")):
             row = json.loads(path.read_bytes())
             if (row.get("state") in {"DONE", "EXPIRING"} and row.get("destination") == ANALYZED
                     and row.get("day", "9999") <= limit):
                 due.append((path, row))
-    if not due:
+            elif row.get("state") == "DONE" and row.get("destination") == ANALYZED:
+                resting.append((path, row))
+    if not due and not resting:
         return report
     listed: dict[str, list[dict]] = {}
     for source in remote.list_sources(ANALYZED_FOLDER):
@@ -331,6 +333,9 @@ def expire(root: Path, remote: Any, shipper: Any, day: str) -> dict[str, int]:
         shipper.sync_write(path, (json.dumps({**row, "state": state}, ensure_ascii=False, sort_keys=True)
                                   + "\n").encode("utf-8"))
 
+    # Looked at every cycle: a file a person took out is theirs, even if it comes back.
+    for path, row in [r for r in resting if r[1]["review_path"] not in listed][:MAX_EXITS]:
+        note(path, row, "LEFT")
     going = []
     for path, row in due:
         place = row["review_path"]

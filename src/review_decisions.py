@@ -90,6 +90,7 @@ def about(raw: bytes, path: str) -> str | None:
 def arrived(root: Path) -> dict[str, str]:
     """Bytes of the files this cycle itself put in TO_REVIEW."""
     rows = [json.loads(p.read_bytes()) for p in (root / drop_exit.EXITS).glob("*.json")]
+    rows.sort(key=lambda r: r.get("day", ""))  # the last arrival counts
     return {r["file_id"]: r["sha256"] for r in rows if r["destination"] == drop_exit.TO_REVIEW}
 
 
@@ -122,15 +123,21 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
     listed = remote.list_decisions()
     names = [r["path"] for r in listed]
     newest: dict[str, dict] = {}
-    for row in sorted(listed, key=lambda r: (r["mtime"], r["path"]))[-MAX_DECISIONS:]:
+    seen: set[str | None] = set()  # files whose newest word was already found: older ones never act
+    reads = 0
+    for row in sorted(listed, key=lambda r: (r["mtime"], r["path"]), reverse=True):
         sha = row["sha256"]
         if not isinstance(sha, str) or not SHA.fullmatch(sha) or names.count(row["path"]) != 1:
             counts["review_invalid"] += 1
+            seen.add(about(b"", row["path"]))
             continue
         known = receipt(root, sha)
-        if known.get("state") not in {None, "PLANNED"}:  # applied or unusable: older ones do not come back
-            newest.pop(known.get("file_id"), None)
+        if known.get("state") not in {None, "PLANNED"}:
+            seen.add(known.get("file_id"))
             continue
+        if reads == MAX_DECISIONS:
+            break  # the rest is older and waits
+        reads += 1
         raw = remote.read(DECISIONS + "/" + row["path"]) if row["size"] <= MAX_DECISION_BYTES else b""
         if not isinstance(raw, bytes):
             # It may be the newest word about any of the files: decide nothing now.
@@ -140,10 +147,11 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
         if found is None:
             counts["review_invalid"] += 1
             named = about(raw, row["path"])
-            newest.pop(named, None)
+            seen.add(named)
             note(shipper, root, sha, "INVALID", file_id=named)
-            continue
-        newest[found["file_id"]] = {**found, "sha": sha, "mtime": row["mtime"]}
+        elif found["file_id"] not in seen:
+            seen.add(found["file_id"])
+            newest[found["file_id"]] = {**found, "sha": sha, "mtime": row["mtime"]}
     if not newest:
         return [], counts
     files, rows, before = waiting(remote), [], arrived(root)

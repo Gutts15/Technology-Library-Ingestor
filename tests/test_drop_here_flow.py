@@ -493,6 +493,13 @@ class ReviewDecisionTests(FlowCase):
         self.assertEqual((r["review_unread"], r["review_unused"], self.states()), (1, 0, []))
         self.assertEqual((self.run_cycle("2026-12-29")["review_asked"], self.waiting.is_file()), (1, True))
 
+    def test_two_decisions_with_one_name_suspend_that_file_only(self) -> None:
+        self.decide_file("a", "SEM_USO")
+        self.decide_file(self.file_id + "__2026-12-28", "PERGUNTAR")
+        real = self.drive.list_decisions
+        with patch.object(self.drive, "list_decisions", lambda: real() + real()[1:]):
+            self.assertEqual((self.run_cycle("2026-12-28")["review_unused"], self.waiting.is_file()), (0, True))
+
     def test_unusable_newer_decision_does_not_revive_an_older_one(self) -> None:
         self.decide_file("a", "SEM_USO")
         self.decide_file("b", "SERVE", titulo="")
@@ -783,7 +790,7 @@ class ExpiryTests(FlowCase):
     def test_file_taken_out_and_put_back_is_theirs(self) -> None:
         away = self.tmp / "fora.txt"
         self.file.rename(away)
-        self.run_cycle("2027-12-28")
+        self.run_cycle("2027-01-10")
         away.rename(self.file)
         self.assertEqual((self.run_cycle("2027-12-29")["expired"], self.file.is_file()), (0, True))
 
