@@ -326,6 +326,7 @@ class DropHereFlowTests(FlowCase):
                           ("npm install pacote on-finished", True),
                           ("docker run --name web nginx:alpine", True), ("(docker run --name web nginx)", False),
                           ("docker run --name web nginx -v ./dados:/dados", True),
+                          ("npm install pacote . --force", True), ("npm install pacote. Depois rode", False),
                           ("docker run --name web nginx, depois", False),
                           ("npm install pacote para instalar", False), ("npm install pacote.", False),
                           ("npm install pacote", False)):

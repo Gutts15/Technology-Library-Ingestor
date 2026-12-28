@@ -102,8 +102,8 @@ def project_lines(root: Path, link: str, remote: Any = None) -> list[str]:
             state = signed(row.get("validado_por"))
             if state != AUTOMATIC and remote is not None:
                 there = seen_there(remote, row["folder_id"], row["path"])
-                if there is not None and there != row["text"].encode("utf-8"):
-                    state = AUTOMATIC  # changed by hand: nobody checked this version
+                if there != row["text"].encode("utf-8"):
+                    state = AUTOMATIC  # changed by hand, or not seen now: nothing is promised
             lines.append(f"- {markdown_link(name, link.replace('{id}', row['folder_id']))} `{row['path']}` - "
                          + state)
         except (ValueError, KeyError, TypeError):
