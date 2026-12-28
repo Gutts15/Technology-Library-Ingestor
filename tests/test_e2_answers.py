@@ -26,6 +26,7 @@ class AnswerTests(cloud.CloudCycleTests):
         waits.start()
         self.addCleanup(waits.stop)
         self.calls = []
+        self.codes = dict(e2.HOLD_CODES)  # counted per process
 
     def model(self, *, down_after=None, code="model_server_failed", answer=None):
         good = answer or cloud.fake_gemini(self.drive)
@@ -169,6 +170,36 @@ class AnswerTests(cloud.CloudCycleTests):
         self.assertEqual(self.decisions(), [])
         r = self.run_with("2026-11-02", self.model())
         self.assertEqual((r["e2_answers_reused"], r["e2_decisions"]), (2, 3))
+
+    def test_one_decision_without_its_list_is_the_same_decision(self):
+        # The model often answers {"decisoes": {...}} where {"decisoes": [{...}]} was asked.
+        self.drop_all()
+        good = cloud.fake_gemini(self.drive)
+        r = self.run_with("2026-11-01", self.model(
+            answer=lambda *a: {"decisoes": good(*a)["decisoes"][0]}))
+        self.assertEqual((r["action_create"], r["action_reject"], len(self.calls)), (1, 2, 3))
+        self.assertEqual(r["e2_hold_codes"], self.codes)
+
+    def test_the_decision_without_its_list_passes_the_same_checks(self):
+        self.drop("a-new.txt", NOTES["a-new.txt"])
+        good = cloud.fake_gemini(self.drive)
+        for change in ({"item_id": "f" * 20}, {"confianca": 0.1}, {"extra": 1},
+                       {"claims": [{"text": "x", "evidence_quote": "words that are not in the post"}]}):
+            with self.subTest(change=change):
+                lote = self.one_item()
+                with self.assertRaises(DecisionError):
+                    e2.single_decision(lote, {"decisoes": {**good(lote, "k")["decisoes"][0], **change}}, [], {})
+        for rows in ([], {}, None, "x", [{}, {}]):
+            with self.subTest(rows=rows), self.assertRaises(DecisionError):
+                e2.single_decision(self.one_item(), {"decisoes": rows}, [], {})
+
+    def one_item(self):
+        if not hasattr(self, "item"):
+            with self.assertRaises(DecisionError):
+                self.run_with("2026-11-01", self.model(down_after=0))
+            path, = (self.tmp / f"mirror-{self.runs}" / cycle.LOTES).rglob("lote.json")
+            self.item = json.loads(path.read_bytes())["itens"][0]
+        return self.item
 
     def test_only_a_known_service_failure_keeps_the_answers(self):
         self.drop_all()
