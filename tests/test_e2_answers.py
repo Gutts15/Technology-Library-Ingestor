@@ -183,15 +183,39 @@ class AnswerTests(cloud.CloudCycleTests):
     def test_the_decision_without_its_list_passes_the_same_checks(self):
         self.drop("a-new.txt", NOTES["a-new.txt"])
         good = cloud.fake_gemini(self.drive)
-        for change in ({"item_id": "f" * 20}, {"confianca": 0.1}, {"extra": 1},
-                       {"claims": [{"text": "x", "evidence_quote": "words that are not in the post"}]}):
-            with self.subTest(change=change):
-                lote = self.one_item()
-                with self.assertRaises(DecisionError):
-                    e2.single_decision(lote, {"decisoes": {**good(lote, "k")["decisoes"][0], **change}}, [], {})
-        for rows in ([], {}, None, "x", [{}, {}]):
-            with self.subTest(rows=rows), self.assertRaises(DecisionError):
-                e2.single_decision(self.one_item(), {"decisoes": rows}, [], {})
+        item, codes = self.one_item(), []
+        right = good(item, "k")["decisoes"][0]
+        self.assertEqual(e2.single_decision(item, {"decisoes": right}, [], {})["acao"], "CREATE")
+        quote = [{"text": "Rigging for sprites", "evidence_quote": "words that are not in the post"}]
+        for change in ({"item_id": "f" * 20}, {"confianca": 0.1}, {"extra": 1}, {"claims": quote}):
+            found = []
+            for shape in ({**right, **change}, [{**right, **change}]):  # refused for the same reason
+                with self.subTest(change=change), self.assertRaises(DecisionError) as refused:
+                    e2.single_decision(item, {"decisoes": shape}, [], {})
+                found.append(str(refused.exception))
+            self.assertEqual(found[0], found[1])
+            codes.append(found[0])
+        self.assertEqual(len(set(codes)), 4)
+        for rows, code in (([], "model_item_count_invalid"), (None, "model_item_count_invalid"),
+                           ("x", "model_item_count_invalid"), ([right, right], "model_item_count_invalid"),
+                           ({}, "decision_fields_invalid")):
+            with self.subTest(rows=rows), self.assertRaisesRegex(DecisionError, code):
+                e2.single_decision(item, {"decisoes": rows}, [], {})
+
+    def test_a_field_of_the_wrong_type_never_stops_the_lot(self):
+        self.drop("a-new.txt", NOTES["a-new.txt"])
+        good, item = cloud.fake_gemini(self.drive), self.one_item()
+        right = good(item, "k")["decisoes"][0]
+        for name in right:
+            for wrong in ([], {}, [1], 7):
+                for action in ("CREATE", "UPDATE", "UNCHANGED", "HOLD"):
+                    for shape in (dict, lambda d: [d]):
+                        answer = {"decisoes": shape({**right, "acao": action, name: wrong})}
+                        with self.subTest(name=name, wrong=wrong, action=action):
+                            try:
+                                e2.single_decision(item, answer, [], {})
+                            except DecisionError:
+                                pass  # this item only; any other exception would stop all of them
 
     def one_item(self):
         if not hasattr(self, "item"):

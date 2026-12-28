@@ -763,6 +763,9 @@ def single_decision(item: dict, reply: Any, routes: list[str], records: dict[str
         raise DecisionError("model_item_count_invalid")
     if isinstance(rows[0], dict) and rows[0].get("motivo") == "PROJECT_REFERENCE":
         raise DecisionError("nonwrite_decision_invalid")
+    if isinstance(rows[0], dict) and any(
+            not isinstance(rows[0].get(k), (str, type(None))) for k in DECISION_KEYS - {"confianca", "claims"}):
+        raise DecisionError("decision_fields_invalid")
     d = validate_decision(item, finalize_record(item, rows[0], routes, records))
     if d["acao"] not in {"CREATE", "UPDATE"}:
         return d
