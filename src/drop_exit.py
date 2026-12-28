@@ -345,7 +345,7 @@ def expire(root: Path, remote: Any, shipper: Any, day: str) -> dict[str, int]:
         if row["file_id"] not in {r["id"] for r in here}:
             if row["state"] == "EXPIRING" and row["file_id"] in trashed:
                 note(path, row, "EXPIRED")  # an interrupted cycle had already moved it
-            elif row["state"] == "DONE":
+            else:
                 note(path, row, "LEFT")  # a person moved it: theirs now, even if it comes back
             continue
         sha = row.get("source_sha256", row["sha256"])  # a review receipt's sha256 is the decision's

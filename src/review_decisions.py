@@ -150,6 +150,8 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
         known = receipt(root, sha)
         if known.get("state") not in {None, "PLANNED", "OPEN"}:
             seen.add(known.get("file_id"))
+            if known["state"] == "INVALID":  # the same bytes may come under another file's name
+                seen.add(about(b"", row["path"]))
             continue
         if known.get("state") == "OPEN":  # already read once: no need to spend a read on it
             why = idle(known, row["mtime"], files, before)

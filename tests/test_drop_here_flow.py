@@ -526,6 +526,16 @@ class ReviewDecisionTests(FlowCase):
             self.drive.write(drop_exit.EXITS + "/x.json", json.dumps({**row, "state": state}).encode())
             self.assertEqual(review_decisions.arrived(self.drive.base), found)
 
+    def test_the_same_invalid_bytes_protect_every_file_they_name(self) -> None:
+        self.decide_file("a", "SEM_USO")
+        for name in ("zz-outro-id", self.file_id):
+            self.drive.write(f"{review_decisions.DECISIONS}/{name}__2026-12-28.json", b"[")
+        real = self.drive.list_decisions
+        late = lambda: [{**r, "mtime": "0" if r["path"] == "a.json" else "1"} for r in real()]
+        with patch.object(self.drive, "list_decisions", late):
+            for day in ("2026-12-28", "2026-12-29"):
+                self.assertEqual((self.run_cycle(day)["review_unused"], self.waiting.is_file()), (0, True))
+
     def test_file_changed_since_it_arrived_waits(self) -> None:
         (self.drop / "nota.pdf").write_bytes(b"primeira versao")
         with patch.object(drop_exit, "direct", return_value=False):
@@ -852,6 +862,15 @@ class ExpiryTests(FlowCase):
             self.assertEqual(self.run_cycle("2027-12-28")["expire_held"], 1)
         self.assertEqual((self.receipts()[0]["state"], self.file.is_file()), ("EXPIRING", True))
         self.assertEqual(self.run_cycle("2027-12-29")["expired"], 1)
+
+    def test_taken_out_during_an_interrupted_expiry_is_theirs(self) -> None:
+        with patch.object(self.drive, "trash"):
+            self.run_cycle("2027-12-28")
+        away = self.tmp / "fora.txt"
+        self.file.rename(away)
+        self.run_cycle("2027-12-29")
+        away.rename(self.file)
+        self.assertEqual((self.run_cycle("2027-12-30")["expired"], self.file.is_file()), (0, True))
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
