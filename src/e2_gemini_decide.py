@@ -360,8 +360,10 @@ def shown(term: str, text: str) -> bool:
     # The words of a command stay apart as they are; only the end of a line may fall inside one.
     inside = r"(?:[ \t]*\n[ \t]*)?" if " " in wanted else r"\s*"
     pattern = r"\s+".join(inside.join(re.escape(c) for c in word) for word in wanted.split())
-    if folder := FOLDER.search(term.strip()):
+    if folder := FOLDER.search(term.strip().rstrip(",;:)!?")):
         pattern += r"\s+" + re.escape(folder[1]) + r"(?![./])"
+    if " " in wanted:
+        pattern += r"(?![=@+]|[./:]\w)"  # a piece of the last argument is not the argument
     return re.search(r"(?<!\w)" + pattern + r"(?![\w-])" if wanted[0].isalnum() else pattern + r"(?![\w-])",
                      text, re.IGNORECASE) is not None
 

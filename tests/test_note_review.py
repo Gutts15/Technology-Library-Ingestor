@@ -171,6 +171,11 @@ class NoteReviewTests(FlowCase):
         self.decide_note()
         self.assertEqual(self.cycle(), {"checked": 1})
         self.assertEqual(note_state.note_state(self.text()), note_state.VALIDATED + note_state.ADDED_CHECKED)
+        master = self.drive.base / note_state.MASTER
+        self.assertIn("- validada por André, com acréscimo conferido pelo Claude\n", master.read_text(encoding="utf-8"))
+        self.path.write_bytes(self.path.read_bytes() + b"\nOutra linha.\n")
+        self.cycle()
+        self.assertIn("- validada por André, com acréscimo automático\n", master.read_text(encoding="utf-8"))
 
     def test_note_changed_by_hand_is_not_called_checked_any_more(self) -> None:
         self.decide_note()

@@ -148,8 +148,8 @@ def with_layer(root: Path, path: Path, link: str = "{id}", remote: Any = None, l
             text = raw.decode("utf-8")
             unsure = entry[3] in lowered or header(text).get("record_id") in lowered
             state = AUTOMATIC if unsure else note_state(text)
-            if state.startswith(CHECKED) and hashlib.sha256(raw).hexdigest() not in checked:
-                state = AUTOMATIC  # changed by hand after the check
+            if hashlib.sha256(raw).hexdigest() not in checked:  # changed by hand after Claude's check
+                state = AUTOMATIC if state.startswith(CHECKED) else state.replace(ADDED_CHECKED, ADDED)
             line += " - " + state
         lines.append(line)
     text = "\n".join(lines)
