@@ -199,7 +199,7 @@ def _open_mirror(root: Path, day: str) -> Path:
 
 
 def read_group(root: Path, group: list[Path], day: str, reader, origins: dict[str, dict], *,
-               fixtures: set[str] = frozenset(), budget_seconds=300) -> dict[str, int]:
+               budget_seconds=300) -> dict[str, int]:
     """Read one source or one post with the multimodal reader and store it.
 
     A failure of this one file is counted (once a day). After MAX_ATTEMPTS days
@@ -216,10 +216,7 @@ def read_group(root: Path, group: list[Path], day: str, reader, origins: dict[st
         shas = [source_checksum(path) for path in group]
         with tempfile.TemporaryDirectory(prefix='tl-e1-read-') as temp:
             try:
-                if len(group) == 1 and shas[0] in fixtures:
-                    packages = [held_package('text', shas[0], Path(temp), 'system_test_fixture')]
-                else:
-                    packages = extract_group(group, Path(temp) / 'read', reader, budget_seconds=budget_seconds)
+                packages = extract_group(group, Path(temp) / 'read', reader, budget_seconds=budget_seconds)
             except (ReaderError, ExtractionError) as exc:
                 code = str(exc)
                 if code in SERVICE_CODES:

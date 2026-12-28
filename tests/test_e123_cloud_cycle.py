@@ -36,6 +36,7 @@ class DirRemote:
     def __init__(self, base: Path) -> None:
         self.base = base
         self.fail_writes_after: int | None = None
+        self.changed = ""  # when the files in TO_REVIEW changed; decisions use their own name
         self.writes = 0
 
     def _p(self, rel: str) -> Path:
@@ -53,21 +54,9 @@ class DirRemote:
 
     def list_review(self):
         base = self.base / cycle.drop_exit.REVIEW
-        return [{"id": self._id(f), "path": f.relative_to(base).as_posix()}
+        return [{"id": self._id(f), "path": f.relative_to(base).as_posix(), "size": f.stat().st_size,
+                 "sha256": hashlib.sha256(f.read_bytes()).hexdigest(), "mtime": self.changed}
                 for f in sorted(base.rglob("*")) if f.is_file()]
-
-    def review_trashed_ids(self) -> set[str]:
-        return self.trashed_ids()
-
-    def review_trash(self, rel: str) -> None:
-        target = self.base / ".trash" / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        (self.base / cycle.drop_exit.REVIEW / rel).rename(target)
-
-    def review_move(self, rel: str, destination: str) -> None:
-        target = self.base / destination
-        target.parent.mkdir(parents=True, exist_ok=True)
-        (self.base / cycle.drop_exit.REVIEW / rel).rename(target)
 
     def list_decisions(self):
         return self.list_sources(cycle.review_decisions.DECISIONS)
@@ -83,30 +72,26 @@ class DirRemote:
     def _id(path: Path) -> str:
         return "id-" + str(path.stat().st_ino)  # like Drive: survives a move
 
-    def _ids(self, folder: Path) -> set[str]:
-        return {self._id(f) for f in folder.rglob("*") if f.is_file()}
+    def ids(self, folder: str) -> set[str]:
+        return {self._id(f) for f in (self.base / folder).rglob("*") if f.is_file()}
 
-    def trashed_ids(self) -> set[str]:
-        return self._ids(self.base / ".trash")
+    def trashed_ids(self, folder=cycle.DROP) -> set[str]:
+        return self.ids(".trash")
 
-    def review_ids(self) -> set[str]:
-        return self._ids(self.base / cycle.drop_exit.REVIEW)
-
-    def kept_ids(self) -> set[str]:
-        return self._ids(self.base / cycle.visual_originals.FOLDER)
-
-    def _move(self, rel: str, target: Path) -> None:
+    def move(self, rel: str, destination: str, folder=cycle.DROP) -> None:
+        assert folder in cycle.MOVE_FROM
+        target = self.base / destination
         target.parent.mkdir(parents=True, exist_ok=True)
-        (self.base / cycle.DROP / rel).rename(target)
+        (self.base / folder / rel).rename(target)
 
-    def trash(self, rel: str) -> None:
-        self._move(rel, self.base / ".trash" / rel)
+    def trash(self, rel: str, folder=cycle.DROP) -> None:
+        assert folder in cycle.TRASH_FROM
+        target = self.base / ".trash" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        (self.base / folder / rel).rename(target)
 
-    def to_review(self, rel: str, destination: str) -> None:
-        self._move(rel, self.base / destination)
-
-    def download(self, rel: str, dest: Path) -> None:
-        shutil.copyfile(self.base / cycle.DROP / rel, dest)
+    def download(self, rel: str, dest: Path, folder=cycle.DROP) -> None:
+        shutil.copyfile(self.base / folder / rel, dest)
 
     def project_read(self, folder_id: str, rel: str):
         p = self.base.parent / "projects" / folder_id / rel

@@ -5,7 +5,8 @@ One extra question per lot, right after E2, says which new notes come from a
 picture or video worth seeing again (art, animation, lighting, an app screen).
 The note then gets a section with the Drive link of the original. That section
 is also the mark the exit reads: with it the file is moved to one folder, whole
-and uncompressed; without it the file goes to the trash as before.
+and uncompressed; without it the file goes to "Analisados". For a file the
+reviewer described, the reviewer's own answer is used and nothing is asked.
 
 The link uses the file's Drive ID, so it still opens after a move or a rename.
 Its format is private configuration (file_link in the project map); without it
@@ -63,12 +64,13 @@ def mark(items: list[dict], decisions: list[dict], api_key: str | None, counts: 
          link: str = "{id}") -> list[dict]:
     written = {d["item_id"] for d in decisions if d["acao"] in {"CREATE", "UPDATE"}}
     asked = [i for i in items if i["item_id"] in written and i.get("kind") in KINDS and i.get("origin")]
-    if not asked:
+    told = [i for i in items if i["item_id"] in written and any(o.get("visual") for o in i.get("origin", []))]
+    if not asked and not told:
         return decisions
-    plain = only_text(asked, api_key, counts)
+    plain = only_text(asked, api_key, counts) if asked else set()
     links = {i["item_id"]: [f"- {o['name']}: {link.replace('{id}', o['file_id'])}"
                             for o in i["origin"] if FILE_ID.fullmatch(o["file_id"])]
-             for i in asked if i["item_id"] not in plain}
+             for i in [*asked, *told] if i["item_id"] not in plain}
     output = []
     for d in decisions:
         rows = links.get(d["item_id"])

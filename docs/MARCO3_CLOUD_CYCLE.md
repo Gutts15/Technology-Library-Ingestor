@@ -25,12 +25,28 @@ map on Drive names the projects; code, tests and logs never do. A note that
 serves one project only becomes a new file in that project's own subfolder and
 the library decision is `UNCHANGED / PROJECT_REFERENCE`. Doubt, or no answer,
 means the library. Existing project files are never edited, moved or removed.
+A project folder that does not answer, or already has that file name, never stops the
+cycle: the note stays in the library, or is tried again next time (`refs_failed`).
 
 ### Review decisions (`review_decisions.py`)
 
 A reviewer leaves one JSON file per waiting file; the cycle applies it once:
-`SERVE` (its text becomes a note, then the file goes to the Drive trash),
-`SEM_USO` (moved to a subfolder of `TO_REVIEW`) or `PERGUNTAR` (nothing).
+`SERVE` (its text becomes a note, then the file goes to `Referências visuais` or
+`Analisados`), `SEM_USO` (Drive trash, 30 days to recover) or `PERGUNTAR` (nothing).
+Schema 2 adds `referencia_visual` (true/false); schema 1 still works and means false.
+
+### Pictures of big videos (`review_frames.py`)
+
+For each video above 9.5 MB in `TO_REVIEW` without a decision, the cycle writes a few
+contact sheets once to `99_INBOX/CURATION/REVIEW_FRAMES/<video Drive ID>__NN.jpg`, for
+the reviewer only: no model sees them. They go to the Drive trash after the video left.
+Counts: `frames_videos`, `frames_failed`, `frames_waiting`, `frames_removed`.
+
+**Gate** (`drop_exit.direct`)
+- Before any reading, only a screenshot whose name says it was taken inside a social
+  network goes on. Everything else (text, documents, photos, videos, screen recordings,
+  messaging apps) moves to `TO_REVIEW` without being downloaded or sent
+  (`drop_not_sent`, `exit_not_sent`). The strict cut below applies to every network.
 
 **Reading** (`media_prepare.py`, `media_reader.py`)
 - The free Gemini tier receives the picture itself, 8 to 16 video frames plus the
@@ -52,12 +68,15 @@ A reviewer leaves one JSON file per waiting file; the cycle applies it once:
   `SOURCE_FILE` and `SOURCE_FILE_ID`.
 
 **Exit**
-- Drive trash: became a note, already known, nothing useful (REJECT with confidence of
-  0.8 or more), empty media, and the pipeline's own `STAGE*_SYNTHETIC_*` fixtures.
-- `Referências visuais`: the same proof as the trash, but the note is about something to look
+- `Analisados`: became a note, or is already in one identified note, or in a project folder.
+- After 90 days there, the Drive trash (`expired`): only files this cycle put there, still
+  the same bytes, with their note still proven. Others stay (`expire_held`).
+- Drive trash at once: only media proven empty on the runner (a black picture).
+- `Referências visuais`: the same proof as `Analisados`, but the note is about something to look
   at (`visual_originals.py`). The file is moved whole and the note has its Drive link. A doubt or
   no answer keeps the file. Counts: `visual_marked`, `visual_not_asked`, `exit_kept`.
-- `99_INBOX/TO_REVIEW/<KIND>`: HOLD, unsure REJECT, links, unknown or unreadable formats.
+- `99_INBOX/TO_REVIEW/<KIND>`: not sent by the gate, HOLD, any REJECT, "already known" without one
+  identified note, links, unknown or unreadable formats.
 - Stays: not analysed yet, technical failure, or a proof missing on Drive.
 - `99_INBOX/CURATION/DROP_EXITS` keeps one receipt per file: PLANNED before the move,
   DONE only after the file was seen at its destination. An interrupted exit is finished
