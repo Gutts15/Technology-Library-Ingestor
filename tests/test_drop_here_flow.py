@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import candidate_production_coordinator as coord  # noqa: E402
 import drop_exit  # noqa: E402
+import e1_source_extract  # noqa: E402
 import e123_cloud_cycle as cycle  # noqa: E402
 import e2_gemini_decide as e2  # noqa: E402
 import media_reader  # noqa: E402
@@ -306,6 +307,28 @@ class DropHereFlowTests(unittest.TestCase):
         shutil.copyfile(self.drive.base / ".trash/a.jpg", self.drop / "copia.jpg")
         r = self.run_cycle("2026-12-29")
         self.assertEqual((len(self.seen), r["records_created"], self.left()), (1, 0, []))
+
+    def test_file_brought_back_is_read_again_by_a_newer_version(self) -> None:
+        text = "Arte de jogo em pixel art com monstro de vento.\n"
+        versions = (cycle.e1_source_prepare, e1_source_extract)
+        for second in ("CREATE", "REJECT"):
+            with self.subTest(second=second):
+                name, body = f"arte_{second}.txt", text + second + " fica aqui\n"
+                (self.drop / name).write_text(body)
+                self.decide = lambda item: decision(item, "REJECT", "IRRELEVANT", confianca=1.0)
+                with patch.object(versions[0], "EXTRACTOR_VERSION", 3), patch.object(versions[1], "EXTRACTOR_VERSION", 3):
+                    self.run_cycle("2026-12-28")
+                self.assertEqual((self.left(), name in self.trash()), ([], True))
+                (self.drive.base / ".trash" / name).rename(self.drop / name)
+                if second == "CREATE":
+                    self.decide = lambda item: create(item, "Monstro de vento", "pixel art com monstro de vento")
+                r = self.run_cycle("2026-12-29")
+                self.assertEqual((r["e2_decisions"], r["exit_unconfirmed"], self.left()), (1, 0, []))
+                last = [x for x in self.receipts() if x["path"] == name][0]
+                self.assertEqual(last["state"], "DONE")
+                self.assertEqual([x["reason"] for x in last["earlier"]], ["REJECT_IRRELEVANT"])
+                self.assertEqual(last["destination"], "TRASH" if second == "CREATE" else "TO_REVIEW")
+        self.assertEqual((len(self.notes()), len(self.review())), (1, 1))
 
     def test_only_the_pipelines_own_fixtures_are_treated_as_tests(self) -> None:
         (self.drop / "STAGE20_SYNTHETIC_20260925_ALFA.txt").write_text("synthetic stage fixture\n")
