@@ -48,6 +48,7 @@ class FolderNameTests(unittest.TestCase):
                       "02_WEB_DEVELOPMENT/UX_COMPONENTS", "04_AI_AGENTS/MODALS", "04_AI_AGENTS/IMAGE_TO_TEXT",
                       "11_GAMING/32_BIT", "11_GAMING/10800P", "02_WEB_DEVELOPMENT/LAYERS",
                       "02_WEB_DEVELOPMENT/CHARTS", "02_WEB_DEVELOPMENT/FORUMS", "02_WEB_DEVELOPMENT/PAINTER",
+                      "02_WEB_DEVELOPMENT/WINDOWS_API", "01_GAME_DEVELOPMENT/UNREAL_ENGINE_5_5",
                       "02_WEB_DEVELOPMENT/HTTPS", "02_WEB_DEVELOPMENT/CANVAS",
                       "02_WEB_DEVELOPMENT/TRACING", "02_WEB_DEVELOPMENT/TRACKINGS_AND_LOGS", "04_AI_AGENTS/TEXT_TO_IMAGE_TO_TEXT"):
             with self.subTest(route=route):
@@ -55,6 +56,7 @@ class FolderNameTests(unittest.TestCase):
                     *ROUTES, "04_AI_AGENTS/TEXT_TO_IMAGE", "11_GAMING/16_BIT", "11_GAMING/1080P",
                     "02_WEB_DEVELOPMENT/PLAYERS", "02_WEB_DEVELOPMENT/CHATS", "02_WEB_DEVELOPMENT/FORMS",
                     "02_WEB_DEVELOPMENT/PAINTE", "02_WEB_DEVELOPMENT/HTTP",
+                    "02_WEB_DEVELOPMENT/WINDOW_API", "01_GAME_DEVELOPMENT/UNREAL_ENGINE_5",
                     "02_WEB_DEVELOPMENT/CANVA", "02_WEB_DEVELOPMENT/TRACKING"]), route)
 
     def test_research_is_protected_too(self):

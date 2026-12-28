@@ -686,8 +686,8 @@ def route_part(text: str) -> str:
 
 
 def singular(word: str) -> str:
-    """Without the S of a plural. HTTPS (no vowel), CANVAS, ANALYSIS, CORPUS and ACCESS have none."""
-    return word[:-1] if len(word) > 3 and re.search("[AEIOUY].*[^AIUS]S$", word) else word
+    """Without the S of a plural. HTTPS (no vowel), CANVAS, ANALYSIS, CORPUS, ACCESS and WINDOWS have none."""
+    return word[:-1] if len(word) > 3 and word != "WINDOWS" and re.search("[AEIOUY].*[^AIUS]S$", word) else word
 
 
 def slipped(left: str, right: str) -> bool:
@@ -702,8 +702,8 @@ def slipped(left: str, right: str) -> bool:
 
 
 def almost_same(left: str, right: str) -> bool:
-    """The same words in the same order, but for repeated words, plurals and slips."""
-    words = [re.sub(r"\b(\w+(?: \w+)*)(?: \1\b)+", r"\1", " ".join(map(singular, name.split("_")))).split(" ")
+    """The same words in the same order, but for repeated words (5_5 is a version), plurals and slips."""
+    words = [re.sub(r"\b([A-Z]+(?: [A-Z]+)*)(?: \1\b)+", r"\1", " ".join(map(singular, name.split("_")))).split(" ")
              for name in (left, right)]
     return len(words[0]) == len(words[1]) and all(a == b or slipped(a, b) for a, b in zip(*words))
 
