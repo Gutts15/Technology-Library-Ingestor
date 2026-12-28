@@ -163,9 +163,33 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["library"], 3)
 
     def test_example_of_a_note_in_a_file_of_the_owner_is_not_a_note(self) -> None:
-        self.drive.projects = {("folder", "Referências/Meu.md"): b"# Meu\n\n```\n" + OWN + b"```\n"}
+        for mark in (b"```", b"~~~"):
+            self.drive.projects = {("folder", "Referências/Meu.md"): b"# Meu\n\n" + mark + b"\n" + OWN + mark + b"\n"}
+            counts = backup.backup(self.drive, self.repository, "2026-12-28")
+            self.assertEqual((counts["projects"], counts["foreign"]), (0, 1))
+
+    def test_big_library_note_is_said_and_never_stops_the_others(self) -> None:
+        self.drive.files["00_LIBRARY/A/big.md"] = b"x" * (backup.MAX_FILE_BYTES + 1)
         counts = backup.backup(self.drive, self.repository, "2026-12-28")
-        self.assertEqual((counts["projects"], counts["foreign"]), (0, 1))
+        self.assertEqual((counts["library"], counts["projects"], counts["too_big"]), (2, 1, 1))
+
+    def test_folder_that_became_a_file_is_copied(self) -> None:
+        self.drive.files["00_LIBRARY/X.md/note.md"] = b"# x\n"
+        backup.backup(self.drive, self.repository, "2026-12-28")
+        self.drive.files["00_LIBRARY/X.md"] = self.drive.files.pop("00_LIBRARY/X.md/note.md")
+        self.assertEqual(backup.backup(self.drive, self.repository, "2027-01-04")["library"], 3)
+        self.assertIn("00_LIBRARY/X.md", self.copy())
+
+    def test_receipts_under_one_name_are_told_apart(self) -> None:
+        self.receipt("b", "P09", "Referências/Nota.md", folder="other")
+        self.drive.projects[("other", "Referências/Nota.md")] = OWN
+        real, second = self.drive.list_sources, self.drive.files.pop(f"{backup.RECEIPTS}/b.json")
+        first, by_id = self.drive.files[f"{backup.RECEIPTS}/a.json"], self.drive.by_id
+        texts = {"one": first, "two": second}
+        self.drive.list_sources = lambda folder: real(folder) if folder != backup.RECEIPTS else [
+            {"path": "a.json", "size": len(r), "sha256": None, "id": i} for i, r in texts.items()]
+        self.drive.by_id = lambda i: texts[i] if i in texts else by_id(i)
+        self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["projects"], 2)
 
     def test_two_folders_of_one_name_are_both_listed(self) -> None:
         drive = backup.Drive("tl:")

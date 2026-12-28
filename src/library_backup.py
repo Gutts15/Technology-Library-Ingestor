@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,7 @@ OWN = {".gitattributes": b"* -text\n", "LEIA-ME.md": (
     "- Para recuperar uma nota apagada ou uma versão antiga: veja o histórico (\"Commits\").\n").encode("utf-8")}
 # The section the cycle writes at the end of each note of a project folder.
 OWN_NOTE = re.compile(r"(?m)^## ORIGEM[ \t]*$(?:\n(?!#).*)*\n- Nota criada pelo ciclo da Technology Library\.")
-FENCED = re.compile(r"(?ms)^```.*?^```[ \t]*$")  # an example of a note is not a note
+FENCED = re.compile(r"(?ms)^(```|~~~).*?^\1[`~]*[ \t]*$")  # an example of a note is not a note
 COPIED = re.compile(r"^" + PROJECT_FOLDER + r"/.* \[([0-9a-f]{12})\]\.md$")
 MAX_FILES, MAX_FILE_BYTES = 5000, 16 * 1024 * 1024
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -94,14 +95,16 @@ def fit(name: str) -> str:
     return raw[:200].decode("utf-8", "ignore") + f" [{hashlib.sha256(raw).hexdigest()[:12]}]" + end
 
 
-def library_notes(remote: Any) -> dict[str, bytes]:
+def library_notes(remote: Any) -> tuple[dict[str, bytes], int]:
+    """The notes, and how many files were too big to be copied."""
     rows = [r for r in remote.list_sources(LIBRARY) if r["path"].endswith(".md")]
     if not rows:
         raise BackupError("library_empty")  # never a reason to empty the copy
-    if len(rows) > MAX_FILES or any(r["size"] > MAX_FILE_BYTES for r in rows):
+    if len(rows) > MAX_FILES:
         raise BackupError("library_too_big")
     out, names = {}, [r["path"] for r in rows]
-    for row in rows:
+    fits = [r for r in rows if r["size"] <= MAX_FILE_BYTES]
+    for row in fits:
         name = f"{LIBRARY}/{row['path']}"
         if row["sha256"] and names.count(row["path"]) == 1:
             raw = remote.read(name)
@@ -114,7 +117,7 @@ def library_notes(remote: Any) -> dict[str, bytes]:
         if safe(name) in out:
             raise BackupError("name_collision")  # one would take the place of the other
         out[safe(name)] = raw
-    return out
+    return out, len(rows) - len(fits)
 
 
 def exact(remote: Any, row: dict[str, Any], error: str) -> bytes:
@@ -129,8 +132,11 @@ def exact(remote: Any, row: dict[str, Any], error: str) -> bytes:
 def project_folders(remote: Any) -> tuple[dict[str, str], set[tuple[str, str]]]:
     """Drive folder -> neutral key, where the cycle has put notes, and the exact names with its ID."""
     folders, named = {}, set()
-    for row in remote.list_sources(RECEIPTS):
-        raw = remote.read(f"{RECEIPTS}/{row['path']}")
+    rows = remote.list_sources(RECEIPTS)
+    names = [r["path"] for r in rows]
+    for row in rows:
+        twin = names.count(row["path"]) > 1  # told apart by their IDs only
+        raw = exact(remote, row, "receipt_not_read") if twin else remote.read(f"{RECEIPTS}/{row['path']}")
         if not isinstance(raw, bytes):
             raise BackupError("receipt_not_read")
         try:
@@ -207,9 +213,9 @@ class Repository:
         return self.git("log", "-z", "--name-only", "--format=", cwd=folder).decode("utf-8").split("\0")
 
     def store(self, folder: Path, files: dict[str, bytes], day: str) -> bool:
-        for name in self.names(folder):
-            if name not in files:
-                (folder / name).unlink()
+        for old in folder.iterdir():  # written anew: a folder may have become a file
+            if old.name != ".git":
+                shutil.rmtree(old) if old.is_dir() else old.unlink()
         for name, raw in files.items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_bytes(raw)
@@ -232,13 +238,14 @@ def backup(remote: Any, repository: Repository, day: str) -> dict[str, int]:
         work = Path(temp) / "work"
         repository.clone(work)
         known = {m[1] for n in repository.ever(work) if (m := COPIED.search(n))}
-        library, (projects, foreign, too_big) = library_notes(remote), project_notes(remote, known)
+        library, big = library_notes(remote)
+        projects, foreign, too_big = project_notes(remote, known)
         files = {**OWN, **library, **projects}
         changed = repository.store(work, files, day)
         repository.clone(Path(temp) / "restore")
         if restored(Path(temp) / "restore") != {n: hashlib.sha256(r).hexdigest() for n, r in files.items()}:
             raise BackupError("restore_differs")
-    return {"library": len(library), "projects": len(projects), "foreign": foreign, "too_big": too_big,
+    return {"library": len(library), "projects": len(projects), "foreign": foreign, "too_big": big + too_big,
             "changed": int(changed), "restored": len(files)}
 
 
