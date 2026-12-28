@@ -495,6 +495,8 @@ class ProjectReferenceTests(FlowCase):
         self.where = ("BOOKS", 1)
         self.assertEqual(self.run_cycle("2026-12-28")["refs_books"], 1)
         self.assertEqual(self.files()[0].parent, self.projects / self.BOOKS / "Sugestões")
+        # The note's summary has no titles; the text that was read does.
+        self.assertIn("mostra cada passo", self.files()[0].read_text(encoding="utf-8"))
 
     def test_general_doubtful_or_unknown_destination_stays_in_the_library(self) -> None:
         for day, where in ((28, ("LIBRARY", 1)), (29, ("P01", 0.5)), (30, ("P77", 1))):

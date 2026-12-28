@@ -139,7 +139,11 @@ class References:
                 output.append(d)
                 continue
             names = [o["name"] for o in by_id[d["item_id"]].get("origin", [])]
-            text = body_of(d["record_markdown"]) + "\n\n## ORIGEM\n\n" + (
+            seen = by_id[d["item_id"]]["evidence_compact"]["evidence"].get("reading") or {}
+            lines = seen.get("visible_text") if key == BOOKS else None
+            # The titles themselves, as read: a summary may leave them out.
+            listed = "\n\n## TEXTO LIDO\n\n" + "\n".join(f"- {t}" for t in lines) if lines else ""
+            text = body_of(d["record_markdown"]) + listed + "\n\n## ORIGEM\n\n" + (
                 "\n".join(f"- {n}" for n in names) + "\n" if names else "") + (
                 "- Nota criada pelo ciclo da Technology Library. Ainda não validada por André.\n")
             row = {"schema_version": 1, "item_id": d["item_id"], "key": key,
