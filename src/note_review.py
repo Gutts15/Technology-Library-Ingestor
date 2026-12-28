@@ -222,10 +222,11 @@ class Reviews:
             self.note(sha, "DONE", nota_id=note_id, decisao="CONFERIDA", day=day)
             self.counts["notes_checked"] += 1
             return None
+        was = old.decode("utf-8").replace("\r\n", "\n")  # saved on Windows: the sections must still be found
         if row is None:
-            text = library_text(old.decode("utf-8"), choice, day, note_state.still_validated(self.root, old))
+            text = library_text(was, choice, day, note_state.still_validated(self.root, old))
         else:
-            text = project_text(old.decode("utf-8"), choice, day)
+            text = project_text(was, choice, day)
         if text is None:
             return self.refuse(sha, "INVALID", note_id)
         new = text.encode("utf-8")

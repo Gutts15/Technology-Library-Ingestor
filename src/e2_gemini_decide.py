@@ -328,7 +328,7 @@ MAX_NOTE_BYTES = 12000
 ADDRESS = re.compile(r"(?:https?://|www\.)[^\s<>()\[\]`\"']+|\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|app|br|co|gg|sh|me|"
                      r"xyz|tech|site|so|art|studio)\b(?:/[^\s<>()\[\]`\"']*)?", re.IGNORECASE)
 COMMAND = re.compile(r"\b(?:(?:npm|pnpm|yarn|bun) (?:install|i|add|run|create|exec|dlx)|pip3? install|uv (?:add|pip|tool)|"
-                     r"git clone|docker (?:run|pull|compose)|(?:brew|cargo|go|apt|apt-get|winget|choco|scoop) install|"
+                     r"git clone|docker (?:run|pull|compose|build)|(?:brew|cargo|go|apt|apt-get|winget|choco|scoop) install|"
                      r"claude (?:mcp|plugin)|(?:npx|uvx|curl|wget)(?=\s+(?:-\S+\s+)*\S*[-@/.]))(?:\s+-\S+)*\s+[^\s`]+")
 CODE = re.compile(r"`([^`\n]+)`")
 # What may follow a command written without backticks; any other word is part of it.

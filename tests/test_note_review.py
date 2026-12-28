@@ -435,6 +435,15 @@ class ProjectNoteReviewTests(NoteReviewTests):
         self.assertEqual(self.cycle(), {"checked": 1})
         self.assertIn("Texto.\n", self.file.read_text(encoding="utf-8"))
 
+    def test_note_saved_with_windows_line_breaks_keeps_its_sections(self) -> None:
+        old = (self.file.read_text(encoding="utf-8").rstrip("\n") + "\n\n## TEXTO LIDO\n\nlido\n").replace("\n", "\r\n")
+        self.file.write_bytes(old.encode())
+        self.ask()
+        self.assertEqual(self.cycle(), {"corrected": 1})
+        new = self.file.read_bytes().decode()
+        self.assertIn("## TEXTO LIDO\n\nlido\n", new)
+        self.assertEqual((new.count("## ORIGEM"), "\r" in new), (old.count("## ORIGEM"), False))
+
     def test_check_never_replaces_the_word_of_andre_on_a_project_note(self) -> None:
         path = self.drive.base / project_references.RECEIPTS / f"{self.ITEM}.json"
         path.write_bytes(json.dumps({**json.loads(path.read_bytes()), "validado_por": "André"}).encode())
