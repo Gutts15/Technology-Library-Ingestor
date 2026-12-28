@@ -43,13 +43,15 @@ import e3_commit_fixture
 import e3_recovery_fixture
 from candidate_production_coordinator import read_state, release_prewrite_abort
 from e1_lote_prepare import FILE_ROOT, LOTES
-from e1_source_extract import INSTAGRAM_MARK, MAX_INPUT_BYTES
+from e1_source_extract import CLEARED_MARK, INSTAGRAM_MARK, MAX_INPUT_BYTES
 from e3_lote_state import related_paths
 from e3_terminal_receipt import RECORD_COUNT_KEYS
 
 DROP = "99_INBOX/DROP_HERE"
 LEASE_DIR = "99_INBOX/CURATION/COORDINATOR"
 LAST_RUN = LEASE_DIR + "/E123_LAST_RUN.json"
+# Private list of the exact files (SHA-256) a person checked for private strips.
+CLEARED = "99_INBOX/CURATION/PRIVATE_STRIP_CLEARED.json"
 MIRROR_FILTER = [
     "+ /00_LIBRARY/**",
     "+ /" + LOTES + "/**",
@@ -353,6 +355,16 @@ def group_posts(rows: list[dict], tried: dict[str, int]) -> list[list[dict]]:
     return groups
 
 
+def cleared_sources(remote: Any) -> set[str]:
+    """Files checked one by one; without a readable list, none."""
+    raw = remote.read(CLEARED)
+    try:
+        rows = json.loads(raw)["sha256"] if isinstance(raw, bytes) else []
+        return {r for r in rows if isinstance(r, str) and re.fullmatch(r"[0-9a-f]{64}", r)}
+    except (ValueError, KeyError, TypeError):
+        return set()
+
+
 def read_each(root: Path, remote: Any, chosen: list[dict], day: str, reader: Any) -> dict[str, int]:
     """Read new sources post by post; what fails stays in DROP_HERE for later."""
     from media_reader import ReaderError
@@ -360,6 +372,7 @@ def read_each(root: Path, remote: Any, chosen: list[dict], day: str, reader: Any
               "posts": 0, "service_failures": 0}
     deadline = time.monotonic() + READ_SECONDS
     started = 0
+    cleared = cleared_sources(remote) if chosen else set()
     for group in group_posts(chosen, e1_source_prepare.attempts(root)):
         # Whole posts only: a post is never cut by the cycle limit.
         if started + len(group) > e1_source_prepare.MAX_SOURCES:
@@ -372,6 +385,8 @@ def read_each(root: Path, remote: Any, chosen: list[dict], day: str, reader: Any
             for index, row in enumerate(group):
                 name = row["path"].rsplit("/", 1)[-1]
                 mark = INSTAGRAM_MARK if "instagram" in name.casefold() else ""
+                if mark and row["sha256"] in cleared:
+                    mark = CLEARED_MARK + mark
                 local = Path(temp) / f"{index:02d}{mark}{Path(name).suffix.lower()[:12]}"
                 remote.download(row["path"], local)
                 if e1_source_prepare.source_checksum(local) != row["sha256"]:
