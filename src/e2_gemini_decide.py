@@ -332,11 +332,12 @@ COMMAND = re.compile(r"\b(?:(?:npm|pnpm|yarn|bun) (?:install|i|add|run|create|ex
                      r"claude (?:mcp|plugin)|(?:npx|uvx|curl|wget)(?=\s+(?:-\S+\s+)*\S*[-@/.]))(?:\s+-\S+)*\s+[^\s`]+")
 CODE = re.compile(r"`([^`\n]+)`")
 # What may follow a command written without backticks; any other word is part of it.
-AFTER_COMMAND = re.compile(r"(?:(?:(?<=[\s/]\.\.)|(?<=/\.)|(?<!\S[.,;:)]))[ \t]+(?!(?:para|e|ou|no|na|em|com|que|se|depois|antes|to|and|or|in|on|for|with|then|from)(?=[\s.,;:()]|$))"
+AFTER_COMMAND = re.compile(r"(?:(?:(?<=[\s/=]\.\.)|(?<=[/=]\.)|(?<!\S[.,;:)]))[ \t]+(?!(?:para|e|ou|no|na|em|com|que|se|depois|antes|to|and|or|in|on|for|with|then|from)(?=[\s.,;:()]|$))"
                            r"[^\s`,;:()][^\s`]*)+", re.IGNORECASE)
 MARKS = ",;:)!?\"'”’]"  # what a sentence may put after a command
-# "docker build .", "--prefix /", "~/", "../..": a last word made of signs only is an argument.
-FOLDER = re.compile(r"\s(?!\.{3,}$)[.~/\\*]+$")
+# "docker build .", "--prefix=..", "~/", "C:/", "a/..": the signs that end a command are part of it,
+# except the dot of a sentence, "...", and the slash after a name, which changes nothing.
+FOLDER = re.compile(r"(?<![.~/\\*])(?!\.{3,}$)(?!(?<=\w)(?:\.|/\.?)$)[.~/\\*]+$")
 ACCOUNT = re.compile(r"(?<![\w.])@[A-Za-z0-9_.]{3,}")
 REPOSITORY = re.compile(r"(?<![\w./-])(?=[\w./-]*[-_.\d])[A-Za-z0-9][\w.-]+/[A-Za-z0-9][\w.-]+(?![\w/])")
 IDENTIFIER = re.compile(r"(?<![\w@./-])(?:[A-Za-z0-9]*[a-z][A-Z][A-Za-z0-9]*|[A-Za-z]+-\d[\w.]*)(?![\w/])")
@@ -356,7 +357,7 @@ def without_screen_ocr(compact: dict) -> dict:
 def shown(term: str, text: str) -> bool:
     """The term is in the evidence as written; only case and line breaks may differ."""
     wanted = " ".join(re.sub(r"^(?:https?://)?(?:www\.)?", "", term.strip(), flags=re.IGNORECASE).split())
-    folder = FOLDER.search(wanted.rstrip(MARKS))
+    folder = " " in wanted and FOLDER.search(wanted.rstrip(MARKS))
     wanted = wanted.rstrip(MARKS if folder else " .,;:!?/")
     if not wanted:
         return True

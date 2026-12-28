@@ -356,12 +356,20 @@ class DropHereFlowTests(FlowCase):
                            ("pip install requests", "pip install requests!=2.32.0"),
                            ("npm install react --prefix /", "npm install react --prefix /tmp"),
                            ("npm install react --prefix ~/", "npm install react --prefix ~/tmp"),
+                           ("npm install pacote --prefix=..", "npm install pacote --prefix=."),
+                           ("npm install pacote --prefix=.. --force", "npm install pacote --prefix=.."),
+                           ("npm install pacote --prefix=. --force", "npm install pacote --prefix=."),
+                           ("npm install pacote --prefix=/", "npm install pacote --prefix=/tmp"),
+                           ("npm install pacote --prefix C:/", "npm install pacote --prefix C:/tmp"),
+                           ("npm install a/..", "npm install a"), ("npm install a/*", "npm install a"),
                            ("docker build ../.. --no-cache", "docker build ."),
                            ("npm install ../.. --force", "npm install ../.."),
                            ("npm install ../..", "npm install .."), ("npm install ..", "npm install ../.."),
                            ("npm install react", "npm install react,vue"), ("npm install react", "npm install react~18")):
             self.assertTrue(e2.foreign_terms(line, seen), line)
-        for line in ("npm install react --prefix /", "npm install react --prefix ~/", "npm install ../..",
+        for line in ("npm install pacote --prefix=..", "npm install pacote --prefix=.", "npm install a/..",
+                     "npm install pacote --prefix C:/", "npm install a/.", "npm install a/", "npm install a...",
+                     "npm install react --prefix /", "npm install react --prefix ~/", "npm install ../..",
                      "pip install requests!"):
             self.assertFalse(e2.foreign_terms(line, f"Rode {line} e pronto"), line)
 
