@@ -495,7 +495,7 @@ class ReviewDecisionTests(FlowCase):
 
     def test_two_decisions_with_one_name_suspend_that_file_only(self) -> None:
         self.decide_file("a", "SEM_USO")
-        self.decide_file(self.file_id + "__2026-12-28", "PERGUNTAR")
+        self.decide_file(self.file_id, "PERGUNTAR")
         real = self.drive.list_decisions
         with patch.object(self.drive, "list_decisions", lambda: real() + real()[1:]):
             self.assertEqual((self.run_cycle("2026-12-28")["review_unused"], self.waiting.is_file()), (0, True))
@@ -808,6 +808,9 @@ class ExpiryTests(FlowCase):
         self.file.write_bytes(raw)
         with patch.object(drop_exit, "proven", return_value=False):
             self.assertEqual(self.run_cycle("2027-12-29")["expire_held"], 1)
+        read = self.drive.base / cycle.e1_source_prepare.RECEIPTS
+        read.rename(read.with_name("sumiu"))
+        self.assertEqual(self.run_cycle("2027-12-30")["expire_held"], 1)
         self.assertEqual((self.file.is_file(), note.is_file(), self.trash()), (True, True, []))
 
     def test_a_similar_record_id_proves_nothing(self) -> None:

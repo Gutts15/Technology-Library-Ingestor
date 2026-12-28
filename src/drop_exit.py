@@ -203,7 +203,7 @@ def proven(root: Path, remote: Any, row: dict) -> bool:
         if len(records) != 1:
             return False
         needed.append(records[0].relative_to(root).as_posix())
-    return all(remote.read(rel) == (root / rel).read_bytes() for rel in needed)
+    return all((root / rel).is_file() and remote.read(rel) == (root / rel).read_bytes() for rel in needed)
 
 
 def placed(remote: Any, folder: str) -> dict[str, dict[str, Any]]:
@@ -334,7 +334,9 @@ def expire(root: Path, remote: Any, shipper: Any, day: str) -> dict[str, int]:
                                   + "\n").encode("utf-8"))
 
     # Looked at every cycle: a file a person took out is theirs, even if it comes back.
-    for path, row in [r for r in resting if r[1]["review_path"] not in listed][:MAX_EXITS]:
+    gone = [(path, row) for path, row in resting
+            if row["file_id"] not in {r["id"] for r in listed.get(row["review_path"], [])}]
+    for path, row in gone[:MAX_EXITS]:
         note(path, row, "LEFT")
     going = []
     for path, row in due:

@@ -83,7 +83,7 @@ def about(raw: bytes, path: str) -> str | None:
             return named
     except (ValueError, KeyError, TypeError, RecursionError):
         pass
-    named = path.rsplit("/", 1)[-1].partition("__")[0]
+    named = path.rsplit("/", 1)[-1].removesuffix(".json").partition("__")[0]
     return named if FILE_ID.fullmatch(named) else None
 
 
