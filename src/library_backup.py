@@ -34,6 +34,7 @@ OWN = {".gitattributes": b"* -text\n", "LEIA-ME.md": (
     "- Para recuperar uma nota apagada ou uma versão antiga: veja o histórico (\"Commits\").\n").encode("utf-8")}
 # The section the cycle writes at the end of each note of a project folder.
 OWN_NOTE = re.compile(r"(?m)^## ORIGEM[ \t]*$(?:\n(?!#).*)*\n- Nota criada pelo ciclo da Technology Library\.")
+COPIED = re.compile(r"^" + PROJECT_FOLDER + r"/.* \[([0-9a-f]{12})\]\.md$")
 MAX_FILES, MAX_FILE_BYTES = 5000, 1024 * 1024
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # Published by GitHub at https://api.github.com/meta
@@ -115,8 +116,16 @@ def project_folders(remote: Any) -> dict[str, str]:
     return folders
 
 
-def project_notes(remote: Any) -> tuple[dict[str, bytes], int]:
-    """The cycle's own notes, also when renamed, and how many other .md files were left out."""
+def code(file_id: str) -> str:
+    """Fixed mark of one file on Drive, whatever its name or text is."""
+    return hashlib.sha256(file_id.encode("utf-8")).hexdigest()[:12]
+
+
+def project_notes(remote: Any, known: set[str]) -> tuple[dict[str, bytes], int]:
+    """The cycle's own notes, also when renamed, and how many other .md files were left out.
+
+    A file that is in the copy already is a note, even if its ORIGEM section was edited away.
+    """
     out, foreign = {}, 0
     for folder, key in project_folders(remote).items():
         rows = remote.project_list(folder)
@@ -130,12 +139,13 @@ def project_notes(remote: Any) -> tuple[dict[str, bytes], int]:
             if raw is None or len(raw) != row["size"] or (
                     row["sha256"] and hashlib.sha256(raw).hexdigest() != row["sha256"]):
                 raise BackupError("project_note_not_read")
-            if not OWN_NOTE.search(raw.decode("utf-8", "replace").replace("\r\n", "\n")):
+            text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
+            if code(row["id"]) not in known and not OWN_NOTE.search(text):
                 foreign += 1
                 continue
             # Named by the file's own ID on Drive: two notes never share a name.
-            short = hashlib.sha256(row["id"].encode("utf-8")).hexdigest()[:12]
-            out[safe(f"{PROJECT_FOLDER}/{key}/{row['name'][:-3]} [{short}].md")] = raw
+            name = row["name"][:-3].encode("utf-8")[:200].decode("utf-8", "ignore")  # file names end at 255 bytes
+            out[safe(f"{PROJECT_FOLDER}/{key}/{name} [{code(row['id'])}].md")] = raw
     return out, foreign
 
 
@@ -156,10 +166,12 @@ class Repository:
     def clone(self, folder: Path) -> None:
         self.git("clone", "--quiet", self.url, str(folder))
 
+    def names(self, folder: Path) -> list[str]:
+        return [n for n in self.git("ls-files", "-z", cwd=folder).decode("utf-8").split("\0") if n]
+
     def store(self, folder: Path, files: dict[str, bytes], day: str) -> bool:
-        self.clone(folder)
-        for name in self.git("ls-files", "-z", cwd=folder).decode("utf-8").split("\0"):
-            if name and name not in files:
+        for name in self.names(folder):
+            if name not in files:
                 (folder / name).unlink()
         for name, raw in files.items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
@@ -179,10 +191,13 @@ def restored(folder: Path) -> dict[str, str]:
 
 
 def backup(remote: Any, repository: Repository, day: str) -> dict[str, int]:
-    library, (projects, foreign) = library_notes(remote), project_notes(remote)
-    files = {**OWN, **library, **projects}
     with tempfile.TemporaryDirectory(prefix="tl-backup-") as temp:
-        changed = repository.store(Path(temp) / "work", files, day)
+        work = Path(temp) / "work"
+        repository.clone(work)
+        known = {m[1] for n in repository.names(work) if (m := COPIED.search(n))}
+        library, (projects, foreign) = library_notes(remote), project_notes(remote, known)
+        files = {**OWN, **library, **projects}
+        changed = repository.store(work, files, day)
         repository.clone(Path(temp) / "restore")
         if restored(Path(temp) / "restore") != {n: hashlib.sha256(r).hexdigest() for n, r in files.items()}:
             raise BackupError("restore_differs")

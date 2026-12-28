@@ -25,6 +25,7 @@ class FakeDrive:
         self.hashes: dict[tuple[str, str], str] = {}
         self.silent: set[str] = set()
         self.opened: list[str] = []
+        self.ids: dict[tuple[str, str], str] = {}  # a renamed file keeps its ID
 
     def list_sources(self, folder: str) -> list[dict]:
         return [{"path": n[len(folder) + 1:], "size": len(r), "sha256": hashlib.sha256(r).hexdigest()}
@@ -39,15 +40,15 @@ class FakeDrive:
     def project_list(self, folder: str):
         if folder in self.silent:
             return None
-        return [{"name": p.split("/")[1], "id": f"id:{f}:{p}", "size": len(r),
+        return [{"name": p.split("/")[1], "id": self.ids.get((f, p), f"id:{f}:{p}"), "size": len(r),
                  "sha256": self.hashes.get((f, p)) or hashlib.sha256(r).hexdigest()}
                 for (f, p), r in self.projects.items()
                 if f == folder and p.count("/") == 1 and p.startswith("Referências/") and p.endswith(".md")]
 
     def by_id(self, file_id: str):
-        _, folder, path = file_id.split(":")
-        self.opened.append(path)
-        return self.projects[(folder, path)]
+        found = next(k for k in self.projects if self.ids.get(k, "id:" + ":".join(k)) == file_id)
+        self.opened.append(found[1])
+        return self.projects[found]
 
 
 def kept(name: str, folder: str = "folder", path: str = "") -> str:
@@ -105,10 +106,32 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["projects"], 2)
         self.assertLessEqual({kept("Nota"), kept("Nota", "other")}, self.copy())
 
-    def test_renamed_note_and_its_later_edits_are_still_copied(self) -> None:
-        self.drive.projects = {("folder", "Referências/Outro nome.md"): OWN + b"\nEditada depois.\n"}
+    def move(self, old: str, new: str, raw: bytes) -> None:
+        del self.drive.projects[("folder", old)]
+        self.drive.projects[("folder", new)] = raw
+        self.drive.ids[("folder", new)] = f"id:folder:{old}"
+
+    def test_renamed_note_keeps_its_mark_and_its_later_edits_are_copied(self) -> None:
+        backup.backup(self.drive, self.repository, "2026-12-28")
+        self.assertIn(kept("Nota"), self.copy())
+        # Also without the ORIGEM section: the mark in the copy tells it is a note.
+        self.move("Referências/Nota.md", "Referências/Outro nome.md", b"# Texto do dono\n")
+        self.assertEqual(backup.backup(self.drive, self.repository, "2027-01-04")["projects"], 1)
+        self.assertIn(kept("Outro nome", path="Nota"), self.copy())
+        self.assertNotIn(kept("Nota"), self.copy())
+
+    def test_file_put_in_the_place_of_a_note_is_not_the_note(self) -> None:
+        backup.backup(self.drive, self.repository, "2026-12-28")
+        self.drive.projects[("folder", "Referências/Nota.md")] = b"# private\n"
+        self.drive.ids[("folder", "Referências/Nota.md")] = "id:other-file"
+        counts = backup.backup(self.drive, self.repository, "2027-01-04")
+        self.assertEqual((counts["projects"], counts["foreign"]), (0, 1))
+
+    def test_long_name_still_fits(self) -> None:
+        name = "Referências/" + "ã" * 120 + ".md"
+        self.drive.projects = {("folder", name): OWN}
         self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["projects"], 1)
-        self.assertIn(kept("Outro nome"), self.copy())
+        self.assertLessEqual(max(len(n.rsplit("/", 1)[-1].encode()) for n in self.copy()), 255)
 
     def test_file_of_the_owner_is_never_copied(self) -> None:
         quoted = b"# private\n\nEla diz: - Nota criada pelo ciclo da Technology Library.\n\n## ORIGEM\n\nminha\n"
