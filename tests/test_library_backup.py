@@ -128,6 +128,12 @@ class BackupTests(unittest.TestCase):
         self.assertEqual((counts["projects"], counts["foreign"]), (1, 1))
         self.assertIn(kept("Alfa (4f324939)"), self.copy())
 
+    def test_file_too_big_to_be_read_is_never_left_out_in_silence(self) -> None:
+        self.drive.projects = {("folder", "Referências/Renomeada.md"): OWN + b"x" * backup.MAX_FILE_BYTES}
+        with self.assertRaisesRegex(backup.BackupError, "project_file_too_big"):
+            backup.backup(self.drive, self.repository, "2026-12-28")
+        self.assertEqual(self.drive.opened, [])  # it is not even read
+
     def test_big_notes_are_copied_too(self) -> None:
         big = b"x" * (2 * 1024 * 1024)
         self.drive.files["00_LIBRARY/A/tool.md"] = big
@@ -159,11 +165,9 @@ class BackupTests(unittest.TestCase):
 
     def test_file_of_the_owner_is_never_copied(self) -> None:
         quoted = b"# private\n\nEla diz: - Nota criada pelo ciclo da Technology Library.\n\n## ORIGEM\n\nminha\n"
-        self.drive.projects = {("folder", "Referências/Nota.md"): quoted,
-                               ("folder", "Referências/Grande.md"): b"x" * (backup.MAX_FILE_BYTES + 1)}
+        self.drive.projects = {("folder", "Referências/Nota.md"): quoted}
         counts = backup.backup(self.drive, self.repository, "2026-12-28")
-        self.assertEqual((counts["projects"], counts["foreign"]), (0, 2))
-        self.assertEqual(self.drive.opened, ["Referências/Nota.md"])  # the big one is not even read
+        self.assertEqual((counts["projects"], counts["foreign"]), (0, 1))
         self.assertFalse([n for n in self.copy() if n.startswith("Referências/")])
 
     def test_a_note_cut_in_the_middle_is_refused(self) -> None:

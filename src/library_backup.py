@@ -137,9 +137,8 @@ def project_notes(remote: Any, known: set[str]) -> tuple[dict[str, bytes], int]:
             raise BackupError("project_folder_silent")
         for row in rows:
             note = code(row["id"]) in known or (folder, row["name"]) in named
-            if not note and row["size"] > MAX_FILE_BYTES:  # nobody's note is so big
-                foreign += 1
-                continue
+            if not note and row["size"] > MAX_FILE_BYTES:
+                raise BackupError("project_file_too_big")  # it may be a renamed note: never left out in silence
             raw = remote.by_id(row["id"])
             if raw is None or len(raw) != row["size"] or (
                     row["sha256"] and hashlib.sha256(raw).hexdigest() != row["sha256"]):
