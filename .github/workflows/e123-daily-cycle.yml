@@ -76,7 +76,7 @@ jobs:
         if: steps.guard.outputs.skip != 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          # Analysed files leave DROP_HERE (Drive trash or TO_REVIEW). "plan" only counts.
+          # Analysed files leave DROP_HERE ("Analisados", "Referências visuais" or TO_REVIEW). "plan" only counts.
           TL_DROP_EXIT: apply
         run: |
           cd "$RUNNER_TEMP"

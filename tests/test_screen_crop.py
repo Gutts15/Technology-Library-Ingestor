@@ -143,7 +143,7 @@ class SentPicturesTests(DropHereFlowTests):
         self.run_cycle("2026-12-28")
         self.assertEqual([count for count, _ in self.seen], [1])
         self.assertEqual(sum(map(friends_in, self.sent())), 0)
-        self.assertEqual(([p.parent.name for p in self.review()], len(self.trash()), self.left()),
+        self.assertEqual(([p.parent.name for p in self.review()], len(self.analyzed()), self.left()),
                          (["IMAGES"], 1, []))
 
     def test_black_instagram_screenshot_is_still_just_empty(self) -> None:

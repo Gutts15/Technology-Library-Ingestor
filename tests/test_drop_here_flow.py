@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ import e123_cloud_cycle as cycle  # noqa: E402
 import e2_gemini_decide as e2  # noqa: E402
 import media_reader  # noqa: E402
 import project_references  # noqa: E402
+import review_frames  # noqa: E402
 import review_decisions  # noqa: E402
 import visual_originals  # noqa: E402
 from library_index_build import planned_indexes, validate_record  # noqa: E402
@@ -73,6 +75,8 @@ class FlowCase(unittest.TestCase):
         self.drop.mkdir(parents=True)
         self.enterContext(patch.object(e2, "MIN_CALL_GAP_SECONDS", 0))
         self.enterContext(patch.object(drop_exit, "CONFIRM_WAIT_SECONDS", 0))
+        # Most tests are about what happens after the gate; GateTests closes it.
+        self.enterContext(patch.object(drop_exit, "direct", lambda path: True))
         self.visual, self.visual_prompts = (False, 0.9), []
 
         def ask_visual(prompt, key):
@@ -107,6 +111,11 @@ class FlowCase(unittest.TestCase):
     def trash(self) -> list[str]:
         return sorted(p.name for p in (self.drive.base / ".trash").rglob("*") if p.is_file())
 
+    def analyzed(self) -> list[str]:
+        """Names in "Analisados", without the tag the exit adds."""
+        return sorted(re.sub(r"__[0-9a-f]{8}", "", p.name)
+                      for p in (self.drive.base / drop_exit.ANALYZED_FOLDER).rglob("*") if p.is_file())
+
     def review(self) -> list[Path]:
         return sorted(p for p in (self.drive.base / drop_exit.REVIEW).rglob("*") if p.is_file())
 
@@ -128,14 +137,14 @@ class DropHereFlowTests(FlowCase):
         images = [p for p in self.seen[0][1] if p.get("mime") == "image/jpeg"]
         self.assertEqual(len(images), 3)
         self.assertTrue(all(p["data"].startswith(b"\xff\xd8") for p in images))  # the real picture
-        self.assertEqual((r["records_created"], r["exit_trash"], r["exit_unconfirmed"], r["drop_remaining"]),
+        self.assertEqual((r["records_created"], r["exit_analyzed"], r["exit_unconfirmed"], r["drop_remaining"]),
                          (1, 3, 0, 0))
-        self.assertEqual(self.left(), [])
-        self.assertEqual(len(self.trash()), 3)
+        self.assertEqual((self.left(), self.trash()), ([], []))
+        self.assertEqual(len(self.analyzed()), 3)
         note = self.notes()[0]
         self.assertIn("00_LIBRARY/SOURCES/", note.as_posix())
         self.assertIn(b"Screenshot_20261124_093606_Instagram.jpg", note.read_bytes())
-        self.assertEqual({x["state"] for x in self.receipts()}, {"DONE"})
+        self.assertEqual({(x["state"], x["day"]) for x in self.receipts()}, {("DONE", "2026-12-28")})
         r2 = self.run_cycle("2026-12-29")
         self.assertEqual((r2["drop_files"], r2["e2_decisions"], r2["exit_trash"], len(self.seen)), (0, 0, 0, 1))
 
@@ -157,16 +166,14 @@ class DropHereFlowTests(FlowCase):
         self.assertEqual((self.run_cycle("2026-12-28")["drop_remaining"], [c for c, _ in self.seen]), (0, [3]))
         self.assertEqual(self.left(), [])
 
-    def test_black_picture_and_silent_video_leave_without_any_model_call(self) -> None:
+    def test_black_picture_leaves_without_any_model_call(self) -> None:
         picture(self.drop / "preta.png", "black")
-        ff("-f", "lavfi", "-i", "color=c=black:s=320x240:d=2:r=5", "-f", "lavfi", "-i",
-           "anullsrc=r=16000:cl=mono", "-shortest", str(self.drop / "preto.mp4"))
         r = self.run_cycle("2026-12-28")
-        self.assertEqual((self.seen, r["e2_decisions"], r["exit_trash"]), ([], 0, 2))
-        self.assertEqual((self.left(), self.trash()), ([], ["preta.png", "preto.mp4"]))
+        self.assertEqual((self.seen, r["e2_decisions"], r["exit_trash"]), ([], 0, 1))
+        self.assertEqual((self.left(), self.trash()), ([], ["preta.png"]))
 
     def test_video_reaches_the_reader_with_frames_and_sound(self) -> None:
-        ff("-f", "lavfi", "-i", "mandelbrot=s=320x240:r=10,trim=duration=6,negate=enable='gt(t,3)'", "-f", "lavfi", "-i", "sine=440:d=6",
+        ff("-f", "lavfi", "-i", "mandelbrot=s=320x640:r=10,trim=duration=6,negate=enable='gt(t,3)'", "-f", "lavfi", "-i", "sine=440:d=6",
            "-shortest", str(self.drop / "reel.mp4"))
         r = self.run_cycle("2026-12-28")
         mimes = [p["mime"] for p in self.seen[0][1] if "mime" in p]
@@ -185,22 +192,25 @@ class DropHereFlowTests(FlowCase):
         self.assertEqual([p["mime"] for p in self.seen[0][1] if "mime" in p], ["audio/mp3"])
         self.assertEqual(self.left(), [])
 
-    def test_useless_goes_to_trash_and_doubt_goes_to_review(self) -> None:
+    def test_refusal_and_doubt_go_to_review_never_to_the_trash(self) -> None:
         (self.drop / "compras.txt").write_text("Lista de compras: leite, ovos e pão amanhã cedo.\n")
         (self.drop / "duvida.txt").write_text("Talvez exista um truque de duvida com a impressora.\n")
         self.decide = lambda item: (decision(item, "HOLD", "WEAK_EVIDENCE") if "duvida" in json.dumps(item)
                                     else decision(item, "REJECT", "IRRELEVANT"))
         r = self.run_cycle("2026-12-28")
-        self.assertEqual((r["exit_trash"], r["exit_review"], self.left()), (1, 1, []))
-        self.assertEqual(self.trash(), ["compras.txt"])
-        self.assertEqual(self.review()[0].parent.name, "TEXT")
-        self.assertTrue(self.review()[0].name.startswith("duvida__"))
+        self.assertEqual((r["exit_trash"], r["exit_review"], self.left(), self.trash()), (0, 2, [], []))
+        self.assertEqual([(p.parent.name, p.name.split("__")[0]) for p in self.review()],
+                         [("TEXT", "compras"), ("TEXT", "duvida")])
 
-    def test_unsure_reject_is_never_trashed(self) -> None:
-        (self.drop / "a.txt").write_text("Texto que talvez não sirva para nada mesmo.\n")
-        self.decide = lambda item: decision(item, "REJECT", "IRRELEVANT", confianca=0.5)
+    def test_already_known_counts_only_when_one_note_is_identified(self) -> None:
+        self.decide = lambda item: decision(item, "UNCHANGED", "NO_NEW_INFORMATION")
+        (self.drop / "conhecida.txt").write_text("Prior Tool retains existing knowledge, as before.\n")
+        (self.drop / "qual.txt").write_text("Algo que o modelo diz conhecer, sem dizer de onde.\n")
         self.run_cycle("2026-12-28")
-        self.assertEqual((self.trash(), len(self.review())), ([], 1))
+        self.assertEqual((self.analyzed(), [p.name.split("__")[0] for p in self.review()], self.trash()),
+                         (["conhecida.txt"], ["qual"], []))
+        self.assertEqual({x["path"]: x["record_id"] for x in self.receipts()},
+                         {"conhecida.txt": "0123456789abcdef0123", "qual.txt": None})
 
     def test_service_down_leaves_everything_waiting_and_uncounted(self) -> None:
         picture(self.drop / "a.jpg", "1")
@@ -217,13 +227,13 @@ class DropHereFlowTests(FlowCase):
         self.assertEqual(self.left(), [])
 
     def test_broken_file_stays_for_retry_then_goes_to_review(self) -> None:
-        (self.drop / "quebrada.jpg").write_bytes(b"not a picture at all" * 50)
+        (self.drop / "quebrada.mp4").write_bytes(b"not a picture at all" * 50)
         picture(self.drop / "boa.jpg", "1")
         r = self.run_cycle("2026-12-28")
-        self.assertEqual((self.left(), r["e1_failed"], r["drop_remaining"]), (["quebrada.jpg"], 1, 1))
+        self.assertEqual((self.left(), r["e1_failed"], r["drop_remaining"]), (["quebrada.mp4"], 1, 1))
         self.run_cycle("2026-12-28")  # same day: not counted twice
         self.run_cycle("2026-12-29")
-        self.assertEqual(self.left(), ["quebrada.jpg"])
+        self.assertEqual(self.left(), ["quebrada.mp4"])
         self.run_cycle("2026-12-30")
         self.assertEqual((self.left(), len(self.review())), ([], 1))
 
@@ -273,8 +283,8 @@ class DropHereFlowTests(FlowCase):
     def test_plan_mode_only_counts(self) -> None:
         (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
         r = self.run_cycle("2026-12-28", exits="plan")
-        self.assertEqual((r["exit_trash"], self.left(), self.receipts()), (1, ["a.txt"], []))
-        self.assertEqual(self.run_cycle("2026-12-29")["exit_trash"], 1)
+        self.assertEqual((r["exit_analyzed"], self.left(), self.receipts()), (1, ["a.txt"], []))
+        self.assertEqual(self.run_cycle("2026-12-29")["exit_analyzed"], 1)
         self.assertEqual(self.left(), [])
 
     def test_interrupted_exit_is_finished_and_not_repeated(self) -> None:
@@ -296,7 +306,7 @@ class DropHereFlowTests(FlowCase):
 
     def test_move_that_drive_did_not_do_is_not_marked_done(self) -> None:
         (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
-        with patch.object(self.drive, "trash"):
+        with patch.object(self.drive, "move"):
             r = self.run_cycle("2026-12-28")
         self.assertEqual((r["exit_unconfirmed"], self.left()), (1, ["a.txt"]))
         self.assertEqual([x["state"] for x in self.receipts()], ["PLANNED"])
@@ -305,20 +315,21 @@ class DropHereFlowTests(FlowCase):
 
     def test_slow_drive_listing_is_looked_at_again(self) -> None:
         (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
-        real, looks = self.drive.trashed_ids, []
+        real, looks = self.drive.ids, []
 
-        def slow():
+        def slow(folder):
             looks.append(1)
-            return real() if len(looks) > 2 else set()
+            return real(folder) if len(looks) > 2 else set()
 
-        with patch.object(self.drive, "trashed_ids", side_effect=slow):
+        with patch.object(self.drive, "ids", side_effect=slow):
             r = self.run_cycle("2026-12-28")
         self.assertEqual((r["exit_unconfirmed"], [x["state"] for x in self.receipts()]), (0, ["DONE"]))
 
     def test_same_picture_dropped_again_leaves_without_new_analysis(self) -> None:
         picture(self.drop / "a.jpg", "1")
         self.run_cycle("2026-12-28")
-        shutil.copyfile(self.drive.base / ".trash/a.jpg", self.drop / "copia.jpg")
+        kept, = (self.drive.base / drop_exit.ANALYZED_FOLDER).iterdir()
+        shutil.copyfile(kept, self.drop / "copia.jpg")
         r = self.run_cycle("2026-12-29")
         self.assertEqual((len(self.seen), r["records_created"], self.left()), (1, 0, []))
 
@@ -332,8 +343,8 @@ class DropHereFlowTests(FlowCase):
                 self.decide = lambda item: decision(item, "REJECT", "IRRELEVANT", confianca=1.0)
                 with patch.object(versions[0], "EXTRACTOR_VERSION", 3), patch.object(versions[1], "EXTRACTOR_VERSION", 3):
                     self.run_cycle("2026-12-28")
-                self.assertEqual((self.left(), name in self.trash()), ([], True))
-                (self.drive.base / ".trash" / name).rename(self.drop / name)
+                self.assertEqual(self.left(), [])
+                next(p for p in self.review() if p.name.startswith(name[:-4])).rename(self.drop / name)
                 if second == "CREATE":
                     self.decide = lambda item: create(item, "Monstro de vento", "pixel art com monstro de vento")
                 r = self.run_cycle("2026-12-29")
@@ -341,7 +352,7 @@ class DropHereFlowTests(FlowCase):
                 last = [x for x in self.receipts() if x["path"] == name][0]
                 self.assertEqual(last["state"], "DONE")
                 self.assertEqual([x["reason"] for x in last["earlier"]], ["REJECT_IRRELEVANT"])
-                self.assertEqual(last["destination"], "TRASH" if second == "CREATE" else "TO_REVIEW")
+                self.assertEqual(last["destination"], "ANALYZED" if second == "CREATE" else "TO_REVIEW")
         self.assertEqual((len(self.notes()), len(self.review())), (1, 1))
 
     def test_only_a_file_checked_by_a_person_skips_the_strip_doubt(self) -> None:
@@ -351,7 +362,7 @@ class DropHereFlowTests(FlowCase):
         sha = hashlib.sha256((self.drop / "a_Instagram.png").read_bytes()).hexdigest()
         self.drive.write(cycle.CLEARED, json.dumps({"schema_version": 1, "sha256": [sha]}).encode())
         r = self.run_cycle("2026-12-28")
-        self.assertEqual((len(self.seen), r["records_created"], self.trash()), (1, 1, ["a_Instagram.png"]))
+        self.assertEqual((len(self.seen), r["records_created"], self.analyzed()), (1, 1, ["a_Instagram.png"]))
         self.assertEqual([p.name[:11] for p in self.review()], ["b_Instagram"])
         with tempfile.TemporaryDirectory() as temp:  # its top and bottom bars are cut all the same
             path = Path(temp) / "sent.jpg"
@@ -360,12 +371,6 @@ class DropHereFlowTests(FlowCase):
                                    "csv=p=0", str(path)], capture_output=True, text=True, check=True).stdout
         width, height = map(int, size.strip().split(","))
         self.assertAlmostEqual(height / width, 2400 * 0.815 / 1080, places=1)
-
-    def test_only_the_pipelines_own_fixtures_are_treated_as_tests(self) -> None:
-        (self.drop / "STAGE20_SYNTHETIC_20260925_ALFA.txt").write_text("synthetic stage fixture\n")
-        (self.drop / "STAGE20_SYNTHETIC_20260925_BETA.txt").write_text("Ferramenta Alfa faz agentes aqui\n")
-        r = self.run_cycle("2026-12-28")
-        self.assertEqual((r["e2_decisions"], self.left()), (1, []))  # the second one was really judged
 
     def test_link_and_unknown_format_go_to_review(self) -> None:
         (self.drop / "site.url").write_text("[InternetShortcut]\nURL=https://example.com/\n")
@@ -420,27 +425,48 @@ class ReviewDecisionTests(FlowCase):
         self.decide = ask
         r = self.run_cycle("2026-12-28")
         self.assertEqual((r["records_created"], r["review_saved"], r["review_unconfirmed"]), (1, 1, 0))
-        self.assertEqual((self.review(), self.trash(), self.states(), self.seen), ([], ["video.mp4"], ["DONE"], []))
+        self.assertEqual((self.review(), self.trash(), self.analyzed(), self.states(), self.seen),
+                         ([], [], ["video.mp4"], ["DONE"], []))
         self.assertIn(b"video.mp4", self.notes()[0].read_bytes())
         self.assertNotIn("video.mp4", prompts[0])
         self.assertNotIn("ninguem pode abrir", prompts[0])
         r = self.run_cycle("2026-12-29")
         self.assertEqual((r["records_created"], r["review_saved"], r["review_pending"]), (0, 0, 0))
 
-    def test_useless_moves_aside_and_is_never_trashed(self) -> None:
+    def test_visual_answer_keeps_the_original_and_links_it(self) -> None:
+        self.decide_file("a", "SERVE", schema_version=2, referencia_visual=True)
+        r = self.run_cycle("2026-12-28")
+        kept, = (p for p in (self.drive.base / visual_originals.FOLDER).rglob("*") if p.is_file())
+        self.assertEqual((r["review_saved"], self.drive._id(kept), self.analyzed(), self.trash()),
+                         (1, self.file_id, [], []))
+        note, = self.notes()
+        self.assertIn(f"video.mp4: {self.file_id}", note.read_text(encoding="utf-8"))
+        self.assertEqual(self.visual_prompts, [])  # the reviewer already answered
+        self.assertEqual(self.run_cycle("2027-12-28")["expired"], 0)
+
+    def test_not_visual_answer_goes_to_analyzed_and_expires_later(self) -> None:
+        self.decide_file("a", "SERVE", schema_version=2, referencia_visual=False)
+        self.run_cycle("2026-12-28")
+        self.assertEqual(self.analyzed(), ["video.mp4"])
+        self.assertEqual(self.run_cycle("2027-03-27")["expired"], 0)
+        self.assertEqual(self.run_cycle("2027-03-28")["expired"], 1)
+        self.assertEqual((self.analyzed(), self.states()), ([], ["EXPIRED"]))
+
+    def test_useless_goes_to_the_recoverable_trash(self) -> None:
         self.decide_file("a", "SEM_USO", titulo="", descricao="", tipo="", fonte_publica=None)
         r = self.run_cycle("2026-12-28")
-        self.assertEqual((r["review_unused"], self.trash(), self.states()), (1, [], ["DONE"]))
-        self.assertTrue((self.drive.base / drop_exit.REVIEW / "Sem uso/VIDEOS/video.mp4").is_file())
+        self.assertEqual((r["review_unused"], self.trash(), self.states()), (1, ["video.mp4"], ["DONE"]))
 
     def test_question_invalid_or_unknown_file_touch_nothing(self) -> None:
         self.decide_file("a", "PERGUNTAR")
         self.decide_file("b", "APAGAR")
         self.decide_file("c", "SERVE", extra=1)
         self.decide_file("d", "SEM_USO", file_id="id-de-outro-lugar")
+        self.decide_file("e", "SERVE", schema_version=2, referencia_visual="sim")
+        self.decide_file("f", "SERVE", schema_version=2)
         r = self.run_cycle("2026-12-28")
-        self.assertEqual((r["review_asked"], r["review_invalid"], r["review_missing"]), (1, 2, 1))
-        self.assertEqual((self.waiting.is_file(), self.trash(), self.states()), (True, [], ["INVALID"] * 2))
+        self.assertEqual((r["review_asked"], r["review_invalid"], r["review_missing"]), (1, 4, 1))
+        self.assertEqual((self.waiting.is_file(), self.trash(), self.states()), (True, [], ["INVALID"] * 4))
 
     def test_newest_decision_wins(self) -> None:
         self.decide_file("a", "SEM_USO")
@@ -455,7 +481,7 @@ class ReviewDecisionTests(FlowCase):
 
     def test_interrupted_move_is_finished_next_time(self) -> None:
         self.decide_file("a", "SEM_USO")
-        with patch.object(self.drive, "review_move"):
+        with patch.object(self.drive, "trash"):
             self.assertEqual(self.run_cycle("2026-12-28")["review_unconfirmed"], 1)
         self.assertEqual((self.waiting.is_file(), self.states()), (True, ["PLANNED"]))
         self.assertEqual(self.run_cycle("2026-12-29")["review_unused"], 1)
@@ -494,9 +520,9 @@ class VisualOriginalTests(FlowCase):
         self.run_cycle("2026-12-29")
         self.assertEqual((self.kept(), len(self.visual_prompts)), ([path], 1))
 
-    def test_what_the_text_says_in_full_goes_to_the_trash(self) -> None:
+    def test_what_the_text_says_in_full_does_not_stay_for_ever(self) -> None:
         r = self.run_cycle("2026-12-28")
-        self.assertEqual((r["exit_kept"], r["exit_trash"], self.kept()), (0, 1, []))
+        self.assertEqual((r["exit_kept"], r["exit_analyzed"], self.kept()), (0, 1, []))
         self.assertNotIn(visual_originals.MARK, self.notes()[0].read_text(encoding="utf-8"))
 
     def test_doubt_or_no_answer_keeps_the_original(self) -> None:
@@ -525,7 +551,7 @@ class VisualOriginalTests(FlowCase):
 
     def test_interrupted_move_is_finished_by_the_next_cycle(self) -> None:
         self.visual = (True, 1)
-        with patch.object(self.drive, "kept_ids", return_value=set()):
+        with patch.object(self.drive, "ids", return_value=set()):
             self.assertEqual(self.run_cycle("2026-12-28")["exit_unconfirmed"], 1)
         self.run_cycle("2026-12-29")
         self.assertEqual((self.receipts()[0]["state"], len(self.kept())), ("DONE", 1))
@@ -557,7 +583,7 @@ class ProjectReferenceTests(FlowCase):
 
     def test_note_of_one_project_is_only_there_and_the_file_leaves(self) -> None:
         r = self.run_cycle("2026-12-28")
-        self.assertEqual((r["records_created"], r["refs_project"], r["exit_trash"], r["exit_unconfirmed"]), (0, 1, 1, 0))
+        self.assertEqual((r["records_created"], r["refs_project"], r["exit_analyzed"], r["exit_unconfirmed"]), (0, 1, 1, 0))
         path, = self.files()
         self.assertEqual(path.parent, self.projects / self.GAME / "Referências")
         text = path.read_text(encoding="utf-8")
@@ -589,24 +615,162 @@ class ProjectReferenceTests(FlowCase):
             r = self.run_cycle("2026-12-28")
         self.assertEqual((r["records_created"], r["refs_not_asked"]), (1, 1))
 
-    def test_unconfirmed_write_stops_and_the_next_cycle_finishes_the_same_note(self) -> None:
-        with patch.object(self.drive, "project_create"), self.assertRaises(project_references.ProjectReferenceError):
-            self.run_cycle("2026-12-28")
+    def test_unconfirmed_write_holds_one_file_and_the_next_cycle_finishes_it(self) -> None:
+        picture(self.drop / "outro.jpg", "1")  # goes on, whatever happens to the note above
+        good = self.decide
+        self.decide = lambda item: (good(item) if "mostra cada passo" in json.dumps(item)
+                                    else decision(item, "REJECT", "IRRELEVANT"))
+        with patch.object(self.drive, "project_create"):
+            r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["refs_failed"], r["exit_review"], r["exit_unconfirmed"]), (1, 1, 0))
         self.assertEqual((self.left(), self.files()), (["post.txt"], []))
         self.where = ("LIBRARY", 1)  # a new answer cannot send it elsewhere
         r = self.run_cycle("2026-12-29")
         self.assertEqual((r["refs_project"], r["records_created"], len(self.files()), self.left()), (1, 0, 1, []))
 
-    def test_a_file_with_the_same_name_is_never_touched(self) -> None:
-        with patch.object(self.drive, "project_read", return_value=b"outro"), \
-                self.assertRaises(project_references.ProjectReferenceError):
-            self.run_cycle("2026-12-28")
-        self.assertEqual((self.files(), self.left()), ([], ["post.txt"]))
+    def test_taken_name_or_silent_folder_keeps_the_note_in_the_library(self) -> None:
+        for day, answer in ((28, b"outro"), (29, None)):
+            (self.drop / "post.txt").write_text(f"Ferramenta Alfa faz agentes de IA, parte {day}.")
+            self.decide = lambda item, day=day: create(item, f"Alfa {day}", "Ferramenta Alfa faz agentes")
+            with patch.object(self.drive, "project_read", return_value=answer):
+                r = self.run_cycle(f"2026-12-{day}")
+            self.assertEqual((r["records_created"], r["refs_failed"], self.files(), self.left()), (1, 1, [], []))
 
     def test_file_stays_in_the_inbox_until_the_project_copy_is_proven(self) -> None:
         with patch.object(project_references, "proven", return_value=False):
             self.assertEqual(self.run_cycle("2026-12-28")["exit_unconfirmed"], 1)
         self.assertEqual(self.left(), ["post.txt"])
+
+
+class GateTests(FlowCase):
+    """Only a social network screenshot may reach a model before the reviewer."""
+
+    def setUp(self) -> None:
+        real = drop_exit.direct
+        super().setUp()
+        self.enterContext(patch.object(drop_exit, "direct", real))
+
+    def test_names(self) -> None:
+        for name in ("Screenshot_20261124_093606_Instagram.jpg", "sub/Screenshot_20261124-093606_TikTok.png",
+                     "Screenshot_20261124_093606_Instagram(1).jpg", "Screenshot_20261124_093606_YouTube.webp",
+                     "Screenshot_20261124_093606_Instagram__0a1b2c3d.jpg"):
+            self.assertTrue(drop_exit.direct(name), name)
+        for name in ("Screenshot_20261124_093606_WhatsApp.jpg", "Screenshot_20261124_093606.jpg",
+                     "Screenshot_20261124_093606_Chrome.jpg", "Screenshot_20261124_093606_One UI Home.jpg",
+                     "Screen_Recording_20261124_093606_Instagram.mp4", "VID_20261124_093606.mp4",
+                     "Screenshot_20261124_093606_Instagram.mp4", "Screenshot_20261124_093606_Instagram.txt",
+                     "IMG_Instagram.jpg", "Instagram.jpg", "nota.txt", "x.pdf",
+                     "Screenshot_20261124_093606_WhatsApp_Instagram.jpg",
+                     "Screenshot_20261124_093606_Instagram_WhatsApp.jpg"):
+            self.assertFalse(drop_exit.direct(name), name)
+
+    def test_everything_else_goes_to_review_unread(self) -> None:
+        (self.drop / "nota.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        (self.drop / "VID_20261124_093606.mp4").write_bytes(b"conteudo")
+        (self.drop / "sub").mkdir()
+        (self.drop / "sub/Screenshot_20261124_093606_WhatsApp.jpg").write_bytes(b"conversa")
+        self.decide = lambda item: self.fail("sent to the model")
+        with patch.object(self.drive, "download", side_effect=AssertionError("downloaded")):
+            r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["exit_not_sent"], r["exit_review"], r["drop_not_sent"], r["exit_unconfirmed"]), (3, 3, 3, 0))
+        self.assertEqual((self.left(), self.seen, self.trash()), ([], [], []))
+        self.assertEqual({p.parent.name for p in self.review()}, {"TEXT", "VIDEOS", "IMAGES"})
+        self.assertFalse((self.drive.base / cycle.e1_source_prepare.RECEIPTS).exists())
+        self.assertEqual({(x["state"], x["reason"]) for x in self.receipts()}, {("DONE", drop_exit.NOT_SENT)})
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
+    def test_other_networks_get_the_strict_cut_too(self) -> None:
+        picture(self.drop / "Screenshot_20261124_093606_YouTube.jpg")
+        ff("-f", "lavfi", "-i", "color=c=0x101010:s=1080x2400", "-f", "lavfi", "-i", "testsrc=s=1080x1200",
+           "-filter_complex", "[0][1]overlay=0:1200", "-frames:v", "1",
+           str(self.drop / "Screenshot_20261124_103606_Facebook.png"))
+        self.run_cycle("2026-12-28")
+        self.assertEqual(([c for c, _ in self.seen], len(self.analyzed()), len(self.review())), ([1], 1, 1))
+
+
+class ExpiryTests(FlowCase):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
+        self.run_cycle("2026-12-28")
+        self.file, = (self.drive.base / drop_exit.ANALYZED_FOLDER).iterdir()
+
+    def test_only_after_the_days_and_only_once(self) -> None:
+        self.assertEqual((self.run_cycle("2027-03-27")["expired"], self.file.is_file()), (0, True))
+        self.assertEqual((self.run_cycle("2027-03-28")["expired"], self.trash()), (1, [self.file.name]))
+        self.assertEqual(self.receipts()[0]["state"], "EXPIRED")
+        self.assertEqual(self.run_cycle("2027-03-29")["expired"], 0)
+
+    def test_file_of_someone_else_is_never_touched(self) -> None:
+        other = self.file.with_name("minha.txt")
+        other.write_text("posto aqui pelo dono")
+        self.run_cycle("2027-12-28")
+        self.assertEqual((other.is_file(), self.trash()), (True, [self.file.name]))
+
+    def test_without_the_note_or_with_other_bytes_it_stays(self) -> None:
+        note, = self.notes()
+        raw = self.file.read_bytes()
+        self.file.write_bytes(raw + b"mudou")
+        self.assertEqual(self.run_cycle("2027-12-28")["expire_held"], 1)
+        self.file.write_bytes(raw)
+        with patch.object(drop_exit, "proven", return_value=False):
+            self.assertEqual(self.run_cycle("2027-12-29")["expire_held"], 1)
+        self.assertEqual((self.file.is_file(), note.is_file(), self.trash()), (True, True, []))
+
+    def test_interrupted_expiry_is_finished(self) -> None:
+        with patch.object(self.drive, "trash"):
+            self.assertEqual(self.run_cycle("2027-12-28")["expire_held"], 1)
+        self.assertEqual((self.receipts()[0]["state"], self.file.is_file()), ("EXPIRING", True))
+        self.assertEqual(self.run_cycle("2027-12-29")["expired"], 1)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
+class ReviewFrameTests(FlowCase):
+    """Big videos waiting for the reviewer get a few pictures, once."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(patch.object(review_frames, "MIN_VIDEO_BYTES", 1000))
+        self.video = self.drive.base / drop_exit.REVIEW / "VIDEOS/v.mp4"
+        self.video.parent.mkdir(parents=True)
+        ff("-f", "lavfi", "-i", "testsrc=s=320x640:d=6:r=5", str(self.video))
+        self.file_id = self.drive._id(self.video)
+
+    def sheets(self) -> list[str]:
+        return sorted(p.name for p in (self.drive.base / review_frames.FRAMES).glob("*"))
+
+    def test_made_once_and_removed_with_the_video(self) -> None:
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["frames_videos"], r["frames_failed"], self.sheets()),
+                         (1, 0, [f"{self.file_id}__01.jpg", f"{self.file_id}__02.jpg"]))
+        self.assertEqual((self.seen, self.video.is_file()), ([], True))
+        size = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0",
+                               str(self.drive.base / review_frames.FRAMES / self.sheets()[0])],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(size, "1944,960")  # four pictures side by side
+        self.assertEqual(self.run_cycle("2026-12-29")["frames_videos"], 0)
+        mine = self.drive.base / review_frames.FRAMES / "outra.jpg"
+        mine.write_bytes(b"de outra pessoa")
+        self.drive.write(review_decisions.DECISIONS + "/d.json", json.dumps({
+            "schema_version": 1, "file_id": self.file_id, "decisao": "SEM_USO", "titulo": "", "descricao": "",
+            "tipo": "", "fonte_publica": None}).encode())
+        r = self.run_cycle("2026-12-30")
+        self.assertEqual((r["review_unused"], r["frames_removed"], self.sheets()), (1, 2, ["outra.jpg"]))
+        self.assertEqual(self.run_cycle("2026-12-31")["frames_removed"], 0)
+
+    def test_broken_video_is_counted_and_stops_nothing(self) -> None:
+        bad = self.video.with_name("a.mp4")
+        bad.write_bytes(b"isto nao e um video" * 200)
+        for day, failed, made in ((28, 1, 1), (29, 1, 0), (30, 1, 0), (31, 0, 0)):
+            r = self.run_cycle(f"2026-12-{day}")
+            self.assertEqual((r["frames_failed"], r["frames_videos"]), (failed, made))
+        self.assertTrue(bad.is_file())
+
+    def test_small_or_decided_video_gets_none(self) -> None:
+        with patch.object(review_frames, "MIN_VIDEO_BYTES", 10**9):
+            self.assertEqual(self.run_cycle("2026-12-28")["frames_videos"], 0)
+        self.assertEqual(review_frames.run(self.drive, self.tmp / "m1", None, "2026-12-28",
+                                           {self.file_id})["frames_videos"], 0)
 
 
 class ReaderAnswerTests(unittest.TestCase):
@@ -642,6 +806,12 @@ class RemoteCommandTests(unittest.TestCase):
         remote._run = lambda args, **kw: calls.append(args)
         remote.trash("a b.jpg")
         self.assertEqual(calls, [["deletefile", "tl:" + cycle.DROP + "/a b.jpg", "--drive-use-trash=true"]])
+        for folder in (visual_originals.FOLDER, "00_LIBRARY", ""):
+            with self.subTest(folder=folder), self.assertRaises(cycle.CycleError):
+                remote.trash("a.jpg", folder)
+        with self.assertRaises(cycle.CycleError):
+            remote.move("a.jpg", "x/a.jpg", visual_originals.FOLDER)
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,9 @@ subfolder. It never edits, moves, overwrites or deletes anything there.
 
 A private receipt holds the note itself: PLANNED before the file is written,
 DONE after it was read back, so an interrupted cycle finishes the same file.
+A folder that does not answer, or already has another file with that name, never
+stops the cycle: a note not yet PLANNED stays in the library, a PLANNED one is
+tried again by every cycle (refs_failed) and its original waits in DROP_HERE.
 The library's own decision for that item is UNCHANGED / PROJECT_REFERENCE.
 """
 from __future__ import annotations
@@ -103,7 +106,7 @@ class References:
     def __init__(self, root: Path, remote: Any, shipper: Any, api_key: str | None) -> None:
         self.root, self.remote, self.shipper, self.api_key = root, remote, shipper, api_key
         self.map, self.link = load_map(remote), load_link(remote)
-        self.counts = {"refs_project": 0, "refs_books": 0, "refs_not_asked": 0,
+        self.counts = {"refs_project": 0, "refs_books": 0, "refs_not_asked": 0, "refs_failed": 0,
                        "visual_marked": 0, "visual_not_asked": 0}
 
     def resume(self, item: dict) -> dict | None:
@@ -113,6 +116,10 @@ class References:
             return None
         self.place(json.loads(path.read_bytes()))
         return self.kept_out(item["item_id"])
+
+    def retry(self) -> None:
+        for path in sorted((self.root / RECEIPTS).glob("*.json")):
+            self.place(json.loads(path.read_bytes()))
 
     @staticmethod
     def kept_out(item_id: str) -> dict:
@@ -150,6 +157,12 @@ class References:
             if key is None:
                 output.append(d)
                 continue
+            path = ((BOOKS_FOLDER if key == BOOKS else PROJECT_FOLDER) + "/"
+                    + file_name(e2.record_title(d["record_markdown"]), d["item_id"]))
+            if self.remote.project_read(self.map[key]["folder_id"], path) is not False:
+                self.counts["refs_failed"] += 1  # nothing written there: the library keeps the note
+                output.append(d)
+                continue
             names = [o["name"] for o in by_id[d["item_id"]].get("origin", [])]
             seen = by_id[d["item_id"]]["evidence_compact"]["evidence"].get("reading") or {}
             lines = seen.get("visible_text") if key == BOOKS else None
@@ -160,9 +173,7 @@ class References:
                 "- Nota criada pelo ciclo da Technology Library. Ainda não validada por André.\n")
             row = {"schema_version": 1, "item_id": d["item_id"], "key": key,
                    "folder_id": self.map[key]["folder_id"],
-                   "path": (BOOKS_FOLDER if key == BOOKS else PROJECT_FOLDER) + "/"
-                   + file_name(e2.record_title(d["record_markdown"]), d["item_id"]),
-                   "text": text}
+                   "path": path, "text": text}
             self.save(row, "PLANNED")
             self.place(row)
             output.append(self.kept_out(d["item_id"]))
@@ -181,7 +192,8 @@ class References:
             self.remote.project_create(row["folder_id"], row["path"], raw)
             there = self.remote.project_read(row["folder_id"], row["path"])
         if there != raw:  # unreachable, or something else has that name: never overwrite
-            raise ProjectReferenceError("project_file_unconfirmed")
+            self.counts["refs_failed"] += 1
+            return
         self.save(row, "DONE")
         self.counts["refs_books" if row["key"] == BOOKS else "refs_project"] += 1
 

@@ -15,6 +15,11 @@ on:
       - 'src/project_references.py'
       - 'src/review_decisions.py'
       - 'src/screen_crop.py'
+      - 'src/review_frames.py'
+      - 'src/visual_originals.py'
+      - 'src/e1_source_prepare.py'
+      - 'src/e1_source_extract.py'
+      - 'src/e1_lote_prepare.py'
 
 permissions:
   contents: read
@@ -27,7 +32,7 @@ jobs:
   cycle_proof:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout reviewed code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

@@ -16,8 +16,11 @@ How it runs (GitHub Actions, no PC):
      write stops the cycle (exit 75) WITHOUT retry, rollback or lease release.
 
   5. Exit (drop_exit): a source whose outcome is final and proven on Drive
-     leaves DROP_HERE for the Drive trash, or for TO_REVIEW when in doubt.
+     leaves DROP_HERE for "Analisados", or for TO_REVIEW when in doubt.
      Anything not analysed yet, or that failed, stays.
+
+Only screenshots of a social network are read by the model (drop_exit.direct).
+Every other file goes to TO_REVIEW without being downloaded or sent.
 
 Single writer: workflow concurrency group + private Drive lease (Marco 2).
 Logs carry counts only: no file names, IDs, paths or content.
@@ -43,6 +46,7 @@ import e3_commit_fixture
 import e3_recovery_fixture
 import project_references
 import review_decisions
+import review_frames
 import visual_originals
 from candidate_production_coordinator import read_state, release_prewrite_abort
 from e1_lote_prepare import FILE_ROOT, LOTES
@@ -65,20 +69,21 @@ MIRROR_FILTER = [
     "+ /" + drop_exit.EXITS + "/**",
     "+ /" + review_decisions.RECEIPTS + "/**",
     "+ /" + project_references.RECEIPTS + "/**",
+    "+ /" + review_frames.RECEIPTS + "/**",
     "+ /99_INBOX/READY_FOR_ANALYSIS/*/evidence-summary.json",
     "- **",
 ]
 # Local gates only; never shipped to Drive.
 LOCAL_ONLY = {e1_source_prepare.MARKER, e3_recovery_fixture.MARKER}
-MAX_LISTING = 2000
+MAX_LISTING = 20000         # "Analisados" holds 90 days and "Referências visuais" everything
+MOVE_FROM = {DROP, drop_exit.REVIEW}
+TRASH_FROM = {DROP, drop_exit.REVIEW, drop_exit.ANALYZED_FOLDER, review_frames.FRAMES}
 MAX_FILE = 16 * 1024 * 1024
 EXIT_UNCERTAIN = 75
 READ_SECONDS = 35 * 60      # time for reading new sources in one cycle
 MAX_SERVICE_FAILURES = 2    # then the reader rests until the next cycle
 SCREENSHOT = re.compile(r"(?i)^screenshot[_-](\d{8})[_-](\d{6})(?:[_-](.+))?\.(?:jpe?g|png|webp)$")
 SAME_POST_SECONDS = 30
-# Files this pipeline itself left in the inbox while it was being built.
-OWN_FIXTURE = re.compile(r"^STAGE\d+_SYNTHETIC_\d{8}_[A-Z]+\.txt$")
 
 
 class CycleError(Exception):
@@ -134,41 +139,29 @@ class RcloneRemote:
             raise CycleError("drop_listing_invalid")
         return rows
 
-    def trashed_ids(self) -> set[str]:
-        return {r["ID"] for r in self._list(DROP, "--drive-trashed-only")
+    def ids(self, folder: str, *flags: str) -> set[str]:
+        return {r["ID"] for r in self._list(folder, *flags)
                 if isinstance(r, dict) and isinstance(r.get("ID"), str)}
 
-    def review_ids(self) -> set[str]:
-        return {r["ID"] for r in self._list(drop_exit.REVIEW)
-                if isinstance(r, dict) and isinstance(r.get("ID"), str)}
+    def trashed_ids(self, folder: str = DROP) -> set[str]:
+        return self.ids(folder, "--drive-trashed-only")
 
-    def kept_ids(self) -> set[str]:
-        return {r["ID"] for r in self._list(visual_originals.FOLDER)
-                if isinstance(r, dict) and isinstance(r.get("ID"), str)}
-
-    def trash(self, relative: str) -> None:
+    def trash(self, relative: str, folder: str = DROP) -> None:
+        if folder not in TRASH_FROM:
+            raise CycleError("trash_folder_forbidden")
         # Explicit flag: a config file can never turn this into a permanent delete.
-        self._run(["deletefile", self.base + DROP + "/" + relative, "--drive-use-trash=true"])
+        self._run(["deletefile", self.base + folder + "/" + relative, "--drive-use-trash=true"])
 
-    def to_review(self, relative: str, destination: str) -> None:
+    def move(self, relative: str, destination: str, folder: str = DROP) -> None:
+        if folder not in MOVE_FROM:
+            raise CycleError("move_folder_forbidden")
         # Server-side rename: the file keeps its Drive ID and its bytes.
-        self._run(["moveto", self.base + DROP + "/" + relative, self.base + destination,
+        self._run(["moveto", self.base + folder + "/" + relative, self.base + destination,
                    "--ignore-existing", "--stats", "0"], timeout=300)
 
     def list_review(self) -> list[dict[str, Any]]:
-        return [{"id": r["ID"], "path": r["Path"]} for r in self._list(drop_exit.REVIEW)
+        return [{"id": r["ID"], "path": r["Path"], "size": r.get("Size", -1)} for r in self._list(drop_exit.REVIEW)
                 if isinstance(r, dict) and isinstance(r.get("ID"), str) and isinstance(r.get("Path"), str)]
-
-    def review_trashed_ids(self) -> set[str]:
-        return {r["ID"] for r in self._list(drop_exit.REVIEW, "--drive-trashed-only")
-                if isinstance(r, dict) and isinstance(r.get("ID"), str)}
-
-    def review_trash(self, relative: str) -> None:
-        self._run(["deletefile", self.base + drop_exit.REVIEW + "/" + relative, "--drive-use-trash=true"])
-
-    def review_move(self, relative: str, destination: str) -> None:
-        self._run(["moveto", self.base + drop_exit.REVIEW + "/" + relative, self.base + destination,
-                   "--ignore-existing", "--stats", "0"], timeout=300)
 
     def list_decisions(self) -> list[dict[str, Any]]:
         return self.list_sources(review_decisions.DECISIONS)
@@ -186,8 +179,8 @@ class RcloneRemote:
                         "mtime": str(row.get("ModTime", ""))})
         return out
 
-    def download(self, relative: str, destination: Path) -> None:
-        got = self._run(["copyto", self.base + DROP + "/" + relative, str(destination),
+    def download(self, relative: str, destination: Path, folder: str = DROP) -> None:
+        got = self._run(["copyto", self.base + folder + "/" + relative, str(destination),
                          "--stats", "0"], timeout=600)
         if got.returncode != 0:
             raise CycleError("source_download_failed")
@@ -355,9 +348,10 @@ def recover_first(root: Path, coordinator: str) -> str:
         raise CycleError("recovery_required") from None
 
 
-def select_sources(remote: Any, known: set[str], limit: int | None) -> tuple[list[dict], dict[str, int]]:
+def select_sources(remote: Any, known: set[str], limit: int | None,
+                   allowed: Any = lambda path: True) -> tuple[list[dict], dict[str, int]]:
     rows = remote.list_sources()
-    stats = {"drop_files": len(rows), "drop_new": 0, "drop_oversize": 0, "drop_no_hash": 0}
+    stats = {"drop_files": len(rows), "drop_new": 0, "drop_oversize": 0, "drop_no_hash": 0, "drop_not_sent": 0}
     fresh = []
     for row in rows:
         if not isinstance(row["size"], int) or row["size"] < 0 or row["size"] > MAX_INPUT_BYTES:
@@ -367,6 +361,9 @@ def select_sources(remote: Any, known: set[str], limit: int | None) -> tuple[lis
             stats["drop_no_hash"] += 1
             continue
         if row["sha256"] in known:
+            continue
+        if not allowed(row["path"]):
+            stats["drop_not_sent"] += 1
             continue
         fresh.append(row)
     stats["drop_new"] = len(fresh)
@@ -433,12 +430,11 @@ def read_each(root: Path, remote: Any, chosen: list[dict], day: str, reader: Any
         if time.monotonic() >= deadline or totals["service_failures"] >= MAX_SERVICE_FAILURES:
             break
         with tempfile.TemporaryDirectory(prefix="tl-sources-") as temp:
-            paths, origins, fixtures = [], {}, set()
+            paths, origins = [], {}
             for index, row in enumerate(group):
                 name = row["path"].rsplit("/", 1)[-1]
-                mark = INSTAGRAM_MARK if "instagram" in name.casefold() else ""
-                if mark and row["sha256"] in cleared:
-                    mark = CLEARED_MARK + mark
+                # The strict cut, whatever the app: a screen that cannot be cut is not sent.
+                mark = (CLEARED_MARK if row["sha256"] in cleared else "") + INSTAGRAM_MARK
                 local = Path(temp) / f"{index:02d}{mark}{Path(name).suffix.lower()[:12]}"
                 remote.download(row["path"], local)
                 if e1_source_prepare.source_checksum(local) != row["sha256"]:
@@ -446,11 +442,8 @@ def read_each(root: Path, remote: Any, chosen: list[dict], day: str, reader: Any
                 paths.append(local)
                 origins[row["sha256"]] = {"name": name, "file_id": row.get("id") or "",
                                           "dropped": row["mtime"][:10]}
-                if OWN_FIXTURE.match(name) and row["size"] < 1024 and b"synthetic" in local.read_bytes().lower():
-                    fixtures.add(row["sha256"])
             try:
-                got = e1_source_prepare.read_group(root, paths, day, reader, origins, fixtures=fixtures,
-                                                  budget_seconds=600)
+                got = e1_source_prepare.read_group(root, paths, day, reader, origins, budget_seconds=600)
             except ReaderError:
                 totals["service_failures"] += 1
                 continue
@@ -519,7 +512,8 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
 
         # E1: bounded new sources, downloaded read-only outside the mirror.
         chosen, stats = select_sources(remote, _known_sources(root),
-                                       None if reader is not None else e1_source_prepare.MAX_SOURCES)
+                                       None if reader is not None else e1_source_prepare.MAX_SOURCES,
+                                       *([drop_exit.direct] if reader is not None else []))
         report.update(stats)
         if reader is not None:
             e1 = read_each(root, remote, chosen, day, reader)
@@ -540,6 +534,8 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
         # E2: oldest ready lot without decisions (at most one per cycle).
         # A new note that serves one project only goes to that project's folder.
         references = project_references.References(root, remote, shipper, api_key) if exits == "apply" else None
+        if references is not None:
+            references.retry()  # notes a project folder did not take last time
         count, written = decide(DecisionStore(root), responses=responses,
                                 api_key=api_key, apply=True, references=references)
         if references is not None:
@@ -570,10 +566,13 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
                 report[key] = report.get(key, 0) + 1
         report["e3"] = outcomes
         if exits != "off":
-            report.update(drop_exit.run(root, remote, shipper, apply=exits == "apply"))
+            report.update(drop_exit.run(root, remote, shipper, apply=exits == "apply", day=day))
             if exits == "apply":
-                review_decisions.apply(root, remote, shipper, reviewed, counts)
+                review_decisions.apply(root, remote, shipper, reviewed, counts, day)
                 report.update(counts)
+                report.update(drop_exit.expire(root, remote, shipper, day))
+                report.update(review_frames.run(remote, root, shipper, day, {
+                    r["file_id"] for r in reviewed if r["decisao"] != "PERGUNTAR"}))
     report["remote_writes"] = shipper.writes
     return report
 

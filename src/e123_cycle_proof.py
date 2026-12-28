@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Marco 3 proof: real Drive + real Gemini, synthetic prefix only.
 
-Seeds a unique private prefix with a tiny synthetic library and four synthetic
-DROP_HERE files (useful text, useless text, a picture with a post, a black
-picture), runs two full cycles in fresh mirrors (as separate runners would),
-checks that the picture was really read, settlement, idempotency, lease state
-and that analysed files left the inbox, then purges ONLY that prefix. Prints
-counts only.
+Seeds a unique private prefix with a tiny synthetic library, synthetic DROP_HERE
+files (a social screenshot with a post, a useless one, a black one, and a text
+that must never be read), and files in TO_REVIEW with the reviewer's decisions
+(useful, useless) or none (a video that needs pictures). Runs two full cycles in
+fresh mirrors (as separate runners would) and a third one 91 days later. Checks
+that the picture was really read, settlement, idempotency, lease state, where
+every file went and that "Analisados" expires to the trash. Then it purges ONLY
+that prefix. Prints counts only.
 """
 from __future__ import annotations
 
@@ -17,32 +19,36 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import drop_exit  # noqa: E402
 import e123_cloud_cycle as cycle  # noqa: E402
+import review_decisions  # noqa: E402
+import review_frames  # noqa: E402
 from candidate_production_coordinator import read_state  # noqa: E402
 from library_index_build import planned_indexes, validate_record  # noqa: E402
 
 PROOF_ROOT = "99_INBOX/CANDIDATES/E123_CYCLE_PROOF"
 PRIOR = "00_LIBRARY/02_WEB_DEVELOPMENT/UI_COMPONENTS/technology-prior-tool.md"
-SOURCES = {
-    "proof-tool.txt": "Pixel Rig Tool is an open source library that enables skeletal rigging "
-                      "workflows for 2D sprites in web games, with a JavaScript API.\n",
-    "proof-noise.txt": "Grocery list: buy milk, eggs and bread tomorrow morning please.\n",
-}
+PRIVATE_TEXT = b"Personal note that no model may read before the reviewer.\n"
+REVIEWED = {"titulo": "Pixel Rig Tool", "tipo": "ferramenta", "fonte_publica": None, "referencia_visual": False,
+            "descricao": "Pixel Rig Tool is an open source library that enables skeletal rigging "
+                         "workflows for 2D sprites in web games, with a JavaScript API."}
 PICTURE_WORDS = ["Sprite Forge", "Turns any photo into a pixel art sprite sheet",
                  "Free and open source tool for game developers"]
+NOISE_WORDS = ["Good morning", "Have a nice day my friends"]
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 
 def synthetic_picture(directory: Path, name: str, lines: list[str]) -> bytes:
     path = directory / name
-    draw = ",".join(f"drawtext=fontfile={FONT}:text='{line}':fontcolor=white:fontsize=34:x=40:y={200 + 90 * i}"
+    draw = ",".join(f"drawtext=fontfile={FONT}:text='{line}':fontcolor=white:fontsize=34:x=40:y={900 + 90 * i}"
                     for i, line in enumerate(lines))
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-                    "color=c=" + ("navy" if lines else "black") + ":s=1000x700", "-frames:v", "1",
+                    "color=c=" + ("navy" if lines else "black") + ":s=1080x2400", "-frames:v", "1",
                     *(["-vf", draw] if lines else []), str(path)], check=True, capture_output=True)
     return path.read_bytes()
 
@@ -61,23 +67,44 @@ def main() -> int:
                     "DOMAIN: 02_WEB_DEVELOPMENT\nCATEGORY: UI_COMPONENTS\nTITLE: Prior Tool\n"
                     "# Prior Tool\n\n## SUMMARY\nPrior Tool retains existing knowledge.\n").encode()
         seed = {PRIOR: baseline, **planned_indexes([validate_record(PRIOR, baseline)])}
-        seed.update({cycle.DROP + "/" + n: t.encode() for n, t in SOURCES.items()})
+        drop, waiting = cycle.DROP + "/", drop_exit.REVIEW + "/VIDEOS/"
+        seed[drop + "proof-note.txt"] = PRIVATE_TEXT
+        seed[waiting + "useful.mp4"], seed[waiting + "useless.mp4"] = b"proof useful", b"proof useless"
         with tempfile.TemporaryDirectory(prefix="tl-proof-pictures-") as temp:
-            seed[cycle.DROP + "/proof-post.jpg"] = synthetic_picture(Path(temp), "post.jpg", PICTURE_WORDS)
-            seed[cycle.DROP + "/proof-black.jpg"] = synthetic_picture(Path(temp), "black.jpg", [])
+            for clock, words in (("100000", PICTURE_WORDS), ("110000", NOISE_WORDS), ("120000", [])):
+                seed[f"{drop}Screenshot_20260101_{clock}_Instagram.jpg"] = synthetic_picture(
+                    Path(temp), clock + ".jpg", words)
+            video = Path(temp) / "big.mp4"
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                            "testsrc=s=540x1200:d=12:r=10", str(video)], check=True, capture_output=True)
+            seed[waiting + "big.mp4"] = video.read_bytes()
         for rel, raw in seed.items():
             if not remote.write(rel, raw) or remote.read(rel) != raw:
                 raise cycle.CycleError("seed_failed")
+        ids = {r["path"].rsplit("/", 1)[-1]: r["id"] for r in remote.list_review()}
+        for name, choice in (("useful.mp4", "SERVE"), ("useless.mp4", "SEM_USO")):
+            rel = f"{review_decisions.DECISIONS}/{ids[name]}.json"
+            raw = json.dumps({"schema_version": 2, "file_id": ids[name], "decisao": choice, **REVIEWED}).encode()
+            if not remote.write(rel, raw) or remote.read(rel) != raw:
+                raise cycle.CycleError("seed_failed")
+        review_frames.MIN_VIDEO_BYTES = 1000  # the synthetic video is small
+        today = datetime.now(timezone.utc).date()
         with tempfile.TemporaryDirectory(prefix="tl-proof-") as temp:
             import e2_gemini_decide
             live = {"api_key": key, "reader": cycle.gemini_reader(key), "exits": "apply"}
-            r1 = cycle.run_cycle(Path(temp) / "m1", remote, coordinator, **live)
+            r1 = cycle.run_cycle(Path(temp) / "m1", remote, coordinator, day=today.isoformat(), **live)
             picture_read = any(b"sprite forge" in p.read_bytes().lower() for p in
                                (Path(temp) / "m1/99_INBOX/READY_FOR_ANALYSIS").glob("*/evidence-summary.json"))
+            private_read = any(b"no model may read" in p.read_bytes().lower() for p in (Path(temp) / "m1").rglob("*.json"))
             # Items held for an unparseable answer in cycle 1 are reanalysed
             # once in cycle 2; nothing else may be decided again.
             retry = e2_gemini_decide.HOLD_CODES.get(e2_gemini_decide.REANALYSIS_CODE, 0)
-            r2 = cycle.run_cycle(Path(temp) / "m2", remote, coordinator, **live)
+            r2 = cycle.run_cycle(Path(temp) / "m2", remote, coordinator, day=today.isoformat(), **live)
+            analyzed = remote.ids(drop_exit.ANALYZED_FOLDER)
+            r3 = cycle.run_cycle(Path(temp) / "m3", remote, coordinator,
+                                 day=(today + timedelta(days=drop_exit.ANALYZED_DAYS + 1)).isoformat(), **live)
+            expired = remote.trashed_ids(drop_exit.ANALYZED_FOLDER)
+        frames = [r["path"] for r in remote.list_sources(review_frames.FRAMES)]
         left = len(remote.list_sources())
         settled = sum(r1["e3"].values())
         actions = {k: v for k, v in r1.items() if k.startswith("action_")}
@@ -88,11 +115,22 @@ def main() -> int:
         print("e123_proof model_invalid_to_hold=" + json.dumps(e2_gemini_decide.HOLD_CODES, sort_keys=True))
         print("e123_proof cycle2 extracted=%d decisions=%d settled=%d drop_new=%d"
               % (r2["e1_extracted"], r2["e2_decisions"], sum(r2["e3"].values()), r2["drop_new"]))
-        print("e123_proof exits cycle1_trash=%d cycle1_review=%d unconfirmed=%d left=%d"
-              % (r1["exit_trash"], r1["exit_review"], r1["exit_unconfirmed"], left))
+        print("e123_proof exits cycle1_trash=%d cycle1_review=%d cycle1_analyzed=%d not_sent=%d unconfirmed=%d left=%d"
+              % (r1["exit_trash"], r1["exit_review"], r1["exit_analyzed"], r1["exit_not_sent"],
+                 r1["exit_unconfirmed"], left))
+        print("e123_proof reviewed saved=%d not_saved=%d unused=%d frames=%d analyzed=%d expired=%d"
+              % (r1["review_saved"] + r2["review_saved"], r1["review_not_saved"], r1["review_unused"],
+                 len(frames), len(analyzed), r3["expired"]))
         _, state, errors = read_state(coordinator)
         checks = {
-            "cycle1_extracted_4": r1["e1_extracted"] == 4,
+            "cycle1_extracted_3": r1["e1_extracted"] == 3,
+            "private_never_read": not private_read and r1["exit_not_sent"] == 1,
+            "black_only_to_trash": r1["exit_trash"] == 1,
+            "review_applied": r1["review_unused"] == 1 and ids["useless.mp4"] in remote.trashed_ids(drop_exit.REVIEW)
+            and r1["review_unconfirmed"] == 0,
+            "frames_made_once": r1["frames_videos"] == 1 and r2["frames_videos"] == 0
+            and len(frames) > 1 and all(f.startswith(ids["big.mp4"] + "__") for f in frames),
+            "analyzed_expired": len(analyzed) > 0 and r3["expired"] == len(analyzed) and analyzed <= expired,
             "picture_read": picture_read,
             "cycle1_decided": r1["e2_written"] == 1 and r1["e2_decisions"] >= 1,
             "cycle1_settled": set(r1["e3"]) <= {"COMMITTED_RELEASED", "NO_WRITE_SETTLED"} and settled == 1,

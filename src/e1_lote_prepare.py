@@ -223,6 +223,8 @@ def clean_origin(value: Any) -> list[dict[str, str]]:
         if isinstance(row, dict):
             output.append({key: " ".join(re.sub(r"[^\w .,()@+-]", "_", str(row.get(key) or "")).split())[:120]
                            for key in ("name", "file_id", "dropped")})
+            if row.get("visual") is True:  # the reviewer saw it: the original is worth keeping
+                output[-1]["visual"] = "sim"
     return [row for row in output if row["name"]]
 
 
