@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Weekly copy of the text of the notes to a private git repository.
+
+Copies the .md files of 00_LIBRARY and the cycle's own notes in the "Referências"
+folders, and nothing else: no originals, no receipts, no Google Docs. Drive is only
+read. A note deleted on Drive leaves the newest copy but stays in the git history.
+
+Every run ends with a restore: the repository is cloned again, into an empty
+folder, and each file is compared with the SHA-256 that Drive reports. Prints
+counts and fixed codes only; the project folders go by their neutral keys.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from e123_cloud_cycle import CycleError, RcloneRemote  # noqa: E402
+from project_references import KEY, PROJECT_FOLDER, RECEIPTS  # noqa: E402
+
+LIBRARY = "00_LIBRARY"
+OWN = {".gitattributes": b"* -text\n", "LEIA-ME.md": (
+    "# Cópia das notas da Technology Library\n\n"
+    "Feita toda semana, só com o texto das notas. A biblioteca de verdade fica no Google Drive.\n\n"
+    "- Para recuperar uma nota: abra o arquivo aqui e copie o texto de volta para o Drive.\n"
+    "- Para recuperar uma nota apagada ou uma versão antiga: veja o histórico (\"Commits\").\n").encode("utf-8")}
+MAX_FILES, MAX_FILE_BYTES = 5000, 1024 * 1024
+SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# Published by GitHub at https://api.github.com/meta
+GITHUB_HOST = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+
+
+class BackupError(Exception):
+    pass
+
+
+class Drive(RcloneRemote):
+    """The cycle's own connection, plus the hash Drive keeps of a project note."""
+
+    def project_sha256(self, folder_id: str, relative: str) -> str | None:
+        folder, name = relative.split("/")
+        listed = self._run(["lsjson", "tl:" + folder, "--files-only", "--hash", "--hash-type", "sha256",
+                            "--drive-root-folder-id", folder_id])
+        try:
+            rows = json.loads(listed.stdout or b"[]") if listed.returncode == 0 else []
+            return next((r["Hashes"]["sha256"] for r in rows if r["Name"] == name), None)
+        except (ValueError, KeyError, TypeError):
+            return None
+
+
+def safe(path: str) -> str:
+    parts = PurePosixPath(path).parts
+    if not parts or path.startswith("/") or "\\" in path or "\n" in path or any(
+            p == ".." or p.casefold() == ".git" for p in parts):
+        raise BackupError("path_refused")
+    return path
+
+
+def library_notes(remote: Any) -> dict[str, bytes]:
+    rows = [r for r in remote.list_sources(LIBRARY) if r["path"].endswith(".md")]
+    if not rows:
+        raise BackupError("library_empty")  # never a reason to empty the copy
+    if len(rows) > MAX_FILES or any(r["size"] > MAX_FILE_BYTES for r in rows):
+        raise BackupError("library_too_big")
+    out = {}
+    for row in rows:
+        raw = remote.read(f"{LIBRARY}/{row['path']}")
+        if not isinstance(raw, bytes) or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+            raise BackupError("note_not_read")
+        out[safe(f"{LIBRARY}/{row['path']}")] = raw
+    return out
+
+
+def project_notes(remote: Any) -> dict[str, bytes]:
+    out = {}
+    for row in remote.list_sources(RECEIPTS):
+        raw = remote.read(f"{RECEIPTS}/{row['path']}")
+        if not isinstance(raw, bytes):
+            raise BackupError("receipt_not_read")
+        try:
+            note = json.loads(raw)
+            key, path, folder, state = note["key"], note["path"], note["folder_id"], note["state"]
+            parts = path.split("/")
+            # Exactly what the cycle writes there: one note, straight in the folder.
+            wanted = (state == "DONE" and KEY.fullmatch(key) and len(parts) == 2
+                      and parts[0] == PROJECT_FOLDER and parts[1].endswith(".md"))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise BackupError("receipt_invalid") from None
+        if not wanted:
+            continue
+        there = remote.project_read(folder, path)
+        if there is None:
+            raise BackupError("project_folder_silent")
+        if there is False:  # removed by the owner
+            continue
+        if len(there) > MAX_FILE_BYTES or hashlib.sha256(there).hexdigest() != remote.project_sha256(folder, path):
+            raise BackupError("project_note_not_read")
+        name = safe(f"{PROJECT_FOLDER}/{key}/{parts[1]}")
+        if out.get(name, there) != there:  # the same name in two folders: keep both
+            name = f"{name[:-3]} ({hashlib.sha256(folder.encode()).hexdigest()[:8]}).md"
+        out[name] = there
+    return out
+
+
+class Repository:
+    def __init__(self, url: str, env: dict[str, str]) -> None:
+        self.url, self.env = url, env
+
+    def git(self, *args: str, cwd: Path | None = None) -> bytes:
+        try:
+            done = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotepath=false", *args], cwd=cwd,
+                                  env=self.env, capture_output=True, timeout=300, check=False)
+        except (subprocess.TimeoutExpired, OSError):
+            raise BackupError("git_" + args[0] + "_failed") from None
+        if done.returncode != 0:
+            raise BackupError("git_" + args[0] + "_failed")  # its message may name files
+        return done.stdout
+
+    def clone(self, folder: Path) -> None:
+        self.git("clone", "--quiet", self.url, str(folder))
+
+    def store(self, folder: Path, files: dict[str, bytes], day: str) -> bool:
+        self.clone(folder)
+        for name in self.git("ls-files", "-z", cwd=folder).decode("utf-8").split("\0"):
+            if name and name not in files:
+                (folder / name).unlink()
+        for name, raw in files.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(raw)
+        self.git("add", "--all", cwd=folder)
+        if not self.git("status", "--porcelain", cwd=folder).strip():
+            return False
+        self.git("-c", "user.name=Technology Library", "-c", "user.email=backup@users.noreply.github.com",
+                 "commit", "--quiet", "-m", f"Cópia de {day}", cwd=folder)
+        self.git("push", "--quiet", "origin", "HEAD:main", cwd=folder)
+        return True
+
+
+def restored(folder: Path) -> dict[str, str]:
+    return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in folder.rglob("*") if p.is_file() and ".git" not in p.relative_to(folder).parts}
+
+
+def backup(remote: Any, repository: Repository, day: str) -> dict[str, int]:
+    library, projects = library_notes(remote), project_notes(remote)
+    files = {**OWN, **library, **projects}
+    with tempfile.TemporaryDirectory(prefix="tl-backup-") as temp:
+        changed = repository.store(Path(temp) / "work", files, day)
+        repository.clone(Path(temp) / "restore")
+        if restored(Path(temp) / "restore") != {n: hashlib.sha256(r).hexdigest() for n, r in files.items()}:
+            raise BackupError("restore_differs")
+    return {"library": len(library), "projects": len(projects), "changed": int(changed), "restored": len(files)}
+
+
+def main() -> int:
+    from datetime import datetime, timezone
+
+    slug, key = os.environ.pop("TL_BACKUP_REPO", ""), os.environ.pop("TL_BACKUP_DEPLOY_KEY", "")
+    if not SLUG.fullmatch(slug) or not key:
+        print("library_backup status=SECRET_MISSING")
+        return 2
+    try:
+        with tempfile.TemporaryDirectory(prefix="tl-key-") as temp:
+            (Path(temp) / "hosts").write_text(GITHUB_HOST)
+            secret = Path(temp) / "key"
+            secret.touch(mode=0o600)
+            secret.write_text(key.strip() + "\n")
+            env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": (
+                f"ssh -i {secret} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes "
+                f"-o UserKnownHostsFile={Path(temp) / 'hosts'}")}
+            counts = backup(Drive("tl:"), Repository(f"git@github.com:{slug}.git", env),
+                            datetime.now(timezone.utc).date().isoformat())
+    except (BackupError, CycleError) as exc:
+        print("library_backup status=FAILED code=" + str(exc))
+        return 1
+    except Exception:  # its text could name a file
+        print("library_backup status=FAILED code=unexpected")
+        return 1
+    print("library_backup status=OK " + " ".join(f"{k}={v}" for k, v in counts.items()))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
