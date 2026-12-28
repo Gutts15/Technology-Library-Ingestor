@@ -328,12 +328,16 @@ MAX_NOTE_BYTES = 12000
 ADDRESS = re.compile(r"(?:https?://|www\.)[^\s<>()\[\]`\"']+|\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|app|br|co|gg|sh|me|"
                      r"xyz|tech|site|so|art|studio)\b(?:/[^\s<>()\[\]`\"']*)?", re.IGNORECASE)
 COMMAND = re.compile(r"\b(?:(?:npm|pnpm|yarn|bun) (?:install|i|add|run|create|exec|dlx)|pip3? install|uv (?:add|pip|tool)|"
-                     r"git clone|docker (?:run|pull|compose)|(?:brew|cargo|go|apt|apt-get|winget|choco|scoop) install|"
+                     r"git clone|docker (?:run|pull|compose|build)|(?:brew|cargo|go|apt|apt-get|winget|choco|scoop) install|"
                      r"claude (?:mcp|plugin)|(?:npx|uvx|curl|wget)(?=\s+(?:-\S+\s+)*\S*[-@/.]))(?:\s+-\S+)*\s+[^\s`]+")
 CODE = re.compile(r"`([^`\n]+)`")
 # What may follow a command written without backticks; any other word is part of it.
-AFTER_COMMAND = re.compile(r"(?:(?<!\S[.,;:)])[ \t]+(?!(?:para|e|ou|no|na|em|com|que|se|depois|antes|to|and|or|in|on|for|with|then|from)(?=[\s.,;:()]|$))"
-                           r"(?:[^\s`.,;:()]|\.(?=[\w./\s]))[^\s`]*)+", re.IGNORECASE)
+AFTER_COMMAND = re.compile(r"(?:(?:(?<=[\s/=]\.\.)|(?<=[/=]\.)|(?<!\S[.,;:)]))[ \t]+(?!(?:para|e|ou|no|na|em|com|que|se|depois|antes|to|and|or|in|on|for|with|then|from)(?=[\s.,;:()]|$))"
+                           r"[^\s`,;:()][^\s`]*)+", re.IGNORECASE)
+MARKS = ",;:)!?\"'”’]"  # what a sentence may put after a command
+# "docker build .", "--prefix=..", "~/", "C:/", "a/..": the signs that end a command are part of it,
+# except the dot of a sentence, "...", and the slash after a name, which changes nothing.
+FOLDER = re.compile(r"(?<![.~/\\*])(?!\.{3,}$)(?!(?<=\w)(?:\.|/\.?)$)[.~/\\*]+$")
 ACCOUNT = re.compile(r"(?<![\w.])@[A-Za-z0-9_.]{3,}")
 REPOSITORY = re.compile(r"(?<![\w./-])(?=[\w./-]*[-_.\d])[A-Za-z0-9][\w.-]+/[A-Za-z0-9][\w.-]+(?![\w/])")
 IDENTIFIER = re.compile(r"(?<![\w@./-])(?:[A-Za-z0-9]*[a-z][A-Z][A-Za-z0-9]*|[A-Za-z]+-\d[\w.]*)(?![\w/])")
@@ -352,11 +356,20 @@ def without_screen_ocr(compact: dict) -> dict:
 
 def shown(term: str, text: str) -> bool:
     """The term is in the evidence as written; only case and line breaks may differ."""
-    wanted = "".join(re.sub(r"^(?:https?://)?(?:www\.)?", "", term.strip(), flags=re.IGNORECASE).split())
-    wanted = wanted.rstrip(".,;:!?/")
+    wanted = " ".join(re.sub(r"^(?:https?://)?(?:www\.)?", "", term.strip(), flags=re.IGNORECASE).split())
+    folder = " " in wanted and FOLDER.search(wanted.rstrip(MARKS))
+    wanted = wanted.rstrip(MARKS if folder else " .,;:!?/")
     if not wanted:
         return True
-    pattern = r"\s*".join(re.escape(c) for c in wanted)
+    # The words of a command stay apart as they are; only the end of a line may fall inside one.
+    inside = r"(?:[ \t]*\n[ \t]*)?" if " " in wanted else r"\s*"
+    pattern = r"\s+".join(inside.join(re.escape(c) for c in word) for word in wanted.split())
+    if folder:
+        pattern += r"(?![.~/\\*])"
+    if " " in wanted:
+        # The last argument ends there: "react" is not shown by "react@18", "react[all]" nor "react!=18".
+        # Only the punctuation of a sentence may stand between it and the next space.
+        pattern += r"(?=/?(?!\.\.(?!\.))[.,:;!?]*(?:$|[\s`\"'“”‘’)\]};…|—]))"
     return re.search(r"(?<!\w)" + pattern + r"(?![\w-])" if wanted[0].isalnum() else pattern + r"(?![\w-])",
                      text, re.IGNORECASE) is not None
 
@@ -369,16 +382,18 @@ def foreign_terms(line: str, text: str, *, code: bool = False) -> list[str]:
         found = [m if isinstance(m, str) else m[0] for m in CODE.findall(line)]
         found += [m[0] for rule in (ADDRESS, COMMAND, ACCOUNT, IDENTIFIER) for m in rule.finditer(line)]
         for m in COMMAND.finditer(line):
-            more = AFTER_COMMAND.match(line, m.end()) if m[0][-1] not in ".,;:)" else None
+            more = AFTER_COMMAND.match(line, m.end()) if (
+                m[0][-1] not in ".,;:)" or m[0].endswith("/.") or FOLDER.search(m[0])) else None
             if more:
-                found.append(line[m.start():more.end()].rstrip(".,;:)"))
+                whole = line[m.start():more.end()].rstrip(MARKS)
+                found.append(whole if FOLDER.search(whole) else whole.rstrip(".,;:)"))
         if re.search(r"(?i)git|reposit", line):
             found += [m[0] for m in REPOSITORY.finditer(line)]
     return [t for t in found if t.casefold() not in COMMON_NAMES and not shown(t, text)]
 
 
 def evidence_text(item: dict) -> str:
-    return " ".join(strings(item["evidence_compact"]))
+    return "\n".join(strings(item["evidence_compact"]))
 
 
 def was_cut(item: dict) -> bool:

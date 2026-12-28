@@ -329,8 +329,52 @@ class DropHereFlowTests(FlowCase):
                           ("npm install pacote . --force", True), ("npm install pacote. Depois rode", False),
                           ("docker run --name web nginx, depois", False),
                           ("npm install pacote para instalar", False), ("npm install pacote.", False),
+                          ("npm install pacote .", True), ("`npm install pacote .`", True),
+                          ("(npm install pacote .)", True), ("npm install pacote ..", True),
+                          ("npm install pacote ./", True), ("npm install pacote...", False),
                           ("npm install pacote", False)):
             self.assertEqual(bool(e2.foreign_terms(line, seen)), bad, line)
+        for line, bad in (("git clone repo-1 .", False), ("`git clone repo-1 .`", False), ("git clone repo-1", False),
+                          ("git clone repo-1 ..", True), ("git clone repo-1 ./", True)):
+            self.assertEqual(bool(e2.foreign_terms(line, "Rode git clone repo-1 . e entre na pasta")), bad, line)
+        for line, bad in (("npm install pacote ./lib", False), ("npm install pacote . /lib", True),
+                          ("`npm install pacote . /lib`", True), ("npm install .", False),
+                          ("npm install . --force", True), ("npm install pacotelongo", False)):
+            self.assertEqual(bool(e2.foreign_terms(
+                line, "npm install pacote ./lib ou npm install . ou npm install pacote\nlongo")), bad, line)
+        for line, bad in (("npm install pacote ./lib", True), ("npm install pacote . /lib", False),
+                          ("npm install ..", False), ("npm install .. --force", True)):
+            self.assertEqual(bool(e2.foreign_terms(line, "npm install pacote . /lib ou npm install .. e fim")), bad, line)
+        for line, bad in (("npm install .. --force", True), ("npm install .. --force=false", False),
+                          ("npm install react", False), ("npm install react@18", False), ("npm install .., depois", False),
+                          ("npm install vue", True), ("npm install vue@3", False), ("npm install lodash.", False)):
+            self.assertEqual(bool(e2.foreign_terms(
+                line, "npm install .. --force=false; npm install react, npm install react@18. npm install vue@3 "
+                      "e npm install lodash: fim")), bad, line)
+        for line, seen in (("npm install .., depois", "npm install react"), ("npm install react .!", "npm install react"),
+                           ("pip install requests", "pip install requests[socks]"),
+                           ("pip install requests", "pip install requests!=2.32.0"),
+                           ("npm install react --prefix /", "npm install react --prefix /tmp"),
+                           ("npm install react --prefix ~/", "npm install react --prefix ~/tmp"),
+                           ("npm install pacote --prefix=..", "npm install pacote --prefix=."),
+                           ("npm install pacote --prefix=.. --force", "npm install pacote --prefix=.."),
+                           ("npm install pacote --prefix=. --force", "npm install pacote --prefix=."),
+                           ("npm install pacote --prefix=/", "npm install pacote --prefix=/tmp"),
+                           ("npm install pacote --prefix C:/", "npm install pacote --prefix C:/tmp"),
+                           ("docker build app", "docker build app/../outro"), ("docker build app", "docker build app/.."),
+                           ("docker build app", "docker build app/./x"), ("npm install a", "npm install a,b"),
+                           ("docker build app/. --no-cache", "docker build app/."),
+                           ("npm install a/..", "npm install a"), ("npm install a/*", "npm install a"),
+                           ("docker build ../.. --no-cache", "docker build ."),
+                           ("npm install ../.. --force", "npm install ../.."),
+                           ("npm install ../..", "npm install .."), ("npm install ..", "npm install ../.."),
+                           ("npm install react", "npm install react,vue"), ("npm install react", "npm install react~18")):
+            self.assertTrue(e2.foreign_terms(line, seen), line)
+        for line in ("npm install pacote --prefix=..", "npm install pacote --prefix=.", "npm install a/..",
+                     "npm install pacote --prefix C:/", "npm install a/.", "npm install a/", "npm install a...",
+                     "npm install react --prefix /", "npm install react --prefix ~/", "npm install ../..",
+                     "pip install requests!"):
+            self.assertFalse(e2.foreign_terms(line, f"Rode {line} e pronto"), line)
 
     def test_nothing_new_points_at_the_note(self) -> None:
         (self.drop / "a.txt").write_text("A ferramenta anterior guarda o que existe, como sempre.\n")

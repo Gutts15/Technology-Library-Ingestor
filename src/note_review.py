@@ -39,6 +39,7 @@ MAX_DECISION_BYTES = 96 * 1024
 MAX_NOTE_BYTES = 64 * 1024
 MAX_DECISIONS = 200
 NOTE_ID = re.compile(r"^[0-9a-f]{20}$")
+NAMED = re.compile(r"_([0-9a-f]{20})\.json$")  # 2026-12-28_<nota_id>.json
 SHA = re.compile(r"^[0-9a-f]{64}$")
 FOOTER = re.compile(r"(?m)^- Nota criada pelo ciclo da Technology Library\..*\n?")
 COUNTS = ("checked", "corrected", "invalid", "stale", "missing", "superseded", "unread", "unconfirmed")
@@ -104,12 +105,11 @@ def with_kept(old: str, body: str, headings: tuple[str, ...]) -> str:
     return body + "\n"
 
 
-def library_text(old: str, choice: dict, day: str) -> str | None:
+def library_text(old: str, choice: dict, day: str, validated: bool) -> str | None:
     lines = old.split("\n")
     end = 0
     while end < len(lines) and note_state.KEY_LINE.match(lines[end]):
         end += 1
-    validated = note_state.note_state(old).startswith(note_state.VALIDATED)
     keep = validated and choice["decisao"] == "CONFERIDA"
     drop = {"acrescimo"} if keep else {"acrescimo", "validado_por"}
     head = [x for x in lines[:end] if x.split(":", 1)[0].strip().casefold() not in drop]
@@ -140,8 +140,8 @@ def project_text(old: str, choice: dict, day: str) -> str | None:
 
 class Reviews:
     def __init__(self, root: Path, remote: Any, shipper: Any, references: Any, day: str,
-                 show: Any = lambda: None) -> None:
-        self.show = show  # puts the state of the notes in the indexes
+                 lower: Any = lambda note_ids: True) -> None:
+        self.lower = lower  # shows notes as automatic in the indexes; True when Drive has it
         self.root, self.remote, self.shipper, self.references, self.day = root, remote, shipper, references, day
         self.counts = {"notes_" + key: 0 for key in COUNTS}
         self.paths: dict[str, str] = {}
@@ -168,9 +168,11 @@ class Reviews:
         return json.loads(path.read_bytes()) if path.is_file() else None
 
     def unchanged(self, choice: dict, path: str, row: dict | None, old: bytes) -> bool | None:
-        """Still the version the reviewer read? None when a project folder does not answer."""
+        """Still the version the reviewer read? None when Drive did not tell."""
         if row is None:
             seen = self.there.get(path.removeprefix(note_state.LIBRARY + "/"))
+            if seen is not None and seen["sha256"] is None:
+                return None  # not read whole this time: the decision waits
             return (seen is not None and seen["sha256"] == sha256(old)
                     and same_time(seen["mtime"], choice["nota_modificada"]))
         try:
@@ -214,8 +216,17 @@ class Reviews:
         if not same:
             return self.refuse(sha, "STALE", note_id)
         day = known.get("day", self.day)
-        make = library_text if row is None else project_text
-        text = make(old.decode("utf-8"), choice, day)
+        if (row is not None and choice["decisao"] == "CONFERIDA"
+                and note_state.signed(row.get("validado_por")) == note_state.VALIDATED):
+            # André's word is worth more than a check: the note stays as it is.
+            self.note(sha, "DONE", nota_id=note_id, decisao="CONFERIDA", day=day)
+            self.counts["notes_checked"] += 1
+            return None
+        was = old.decode("utf-8").replace("\r\n", "\n")  # saved on Windows: the sections must still be found
+        if row is None:
+            text = library_text(was, choice, day, note_state.still_validated(self.root, old))
+        else:
+            text = project_text(was, choice, day)
         if text is None:
             return self.refuse(sha, "INVALID", note_id)
         new = text.encode("utf-8")
@@ -237,8 +248,6 @@ class Reviews:
             return None
         if row is None:
             self.shipper.sync_write(self.root / path, new)
-            if note_state.note_state(old.decode("utf-8")).startswith(note_state.VALIDATED):
-                self.show()  # the index must not go on giving André's word to the new text
         else:
             row = {**row, "text": text, "replaces": sha256(old), "state": "PLANNED",
                    "validado_por": f"Claude ({day})",
@@ -270,9 +279,16 @@ class Reviews:
     def run(self) -> dict[str, int]:
         waiting = []
         rows = self.remote.list_texts(DECISIONS, MAX_DECISION_BYTES)
-        if unread := sum(r.get("unread", False) for r in rows):
-            self.counts["notes_unread"] += unread  # they may be the newest words: decide nothing now
+        # Two under one name cannot be told apart, nor whose word is newer: their note, told by the
+        # name of the file, waits until one of them goes. The other notes go on.
+        names = [r["path"] for r in rows]
+        twins = [r for r in rows if names.count(r["path"]) > 1]
+        held = {m[1] if (m := NAMED.search(r["path"])) else None for r in twins}
+        unread = [r for r in rows if r.get("unread")]
+        self.counts["notes_unread"] += len(unread) + len(twins)
+        if unread or None in held:  # they may be the newest words about any note: decide nothing now
             return self.counts
+        rows = [r for r in rows if r not in twins]
         for row in rows:
             sha = row["sha256"]
             if not isinstance(sha, str) or not SHA.fullmatch(sha):
@@ -292,8 +308,15 @@ class Reviews:
             if not isinstance(raw, bytes) or (row["size"] <= MAX_DECISION_BYTES and sha256(raw) != row["sha256"]):
                 self.counts["notes_unread"] += 1  # it may be the newest word: decide nothing now
                 return self.counts
-            found.append((row["sha256"], parse(raw), row["mtime"]))
-        self.there = {r["path"]: r for r in self.remote.list_sources(note_state.LIBRARY)}
+            choice = parse(raw)
+            if choice is None or choice["nota_id"] not in held:
+                found.append((row["sha256"], choice, row["mtime"]))
+        about = {choice["nota_id"] for _, choice, _ in found if choice is not None}
+        if about and not self.lower(about):
+            # The indexes could go on giving André's word to a new text: nothing is written now.
+            self.counts["notes_unconfirmed"] += len(about)
+            return self.counts
+        self.there = {r["path"]: r for r in self.remote.list_texts(note_state.LIBRARY, note_state.MAX_NOTE_BYTES)}
         seen: set[str] = set()
         pending: set[str] = set()
         newest: dict[str, str] = {}

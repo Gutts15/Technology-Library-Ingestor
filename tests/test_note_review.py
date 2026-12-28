@@ -16,7 +16,7 @@ import note_review  # noqa: E402
 import note_state  # noqa: E402
 import project_references  # noqa: E402
 from e2_gemini_decide import CUT_NOTICE, NOTICE  # noqa: E402
-from test_drop_here_flow import FlowCase  # noqa: E402
+from test_drop_here_flow import FlowCase, decision  # noqa: E402
 from test_e123_cloud_cycle import PRIOR  # noqa: E402
 
 PRIOR_ID = "0123456789abcdef0123"
@@ -115,6 +115,35 @@ class NoteReviewTests(FlowCase):
         with patch.object(self.drive, "list_texts", lost):
             self.assertEqual((self.cycle(), self.states()), ({"unread": 1}, []))
 
+    def test_two_decisions_under_one_name_hold_the_older_ones(self) -> None:
+        self.decide_note("a", "CORRIGIR", NEW)
+        self.decide_note("b")
+        real = self.drive.list_texts
+        twins = lambda *a: [t for r in real(*a) for t in ([r] if r["path"] != "b.json" else [{**r, "sha256": None}] * 2)]
+        with patch.object(self.drive, "list_texts", twins):
+            self.assertEqual((self.cycle(), self.states()), ({"unread": 2}, []))
+
+    def test_decision_waits_when_the_note_was_not_read(self) -> None:
+        self.decide_note()
+        real = self.drive.list_texts
+        silent = lambda folder, limit: [
+            {**r, "sha256": None, "unread": True} if folder == note_state.LIBRARY else r for r in real(folder, limit)]
+        with patch.object(self.drive, "list_texts", silent):
+            self.assertEqual((self.cycle(), self.states()), ({"unconfirmed": 1}, []))
+        self.assertEqual(self.cycle(), {"checked": 1})
+
+    def test_two_decisions_under_one_name_hold_their_own_note_only(self) -> None:
+        for note_id, expected in ((PRIOR_ID, {"unread": 2}), ("f" * 20, {"unread": 2, "corrected": 1})):
+            self.setUp()
+            self.decide_note("a", "CORRIGIR", NEW)
+            twin = f"2026-12-28_{note_id}"
+            self.decide_note(twin)
+            real = self.drive.list_texts
+            twins = lambda *a: [t for r in real(*a) for t in (
+                [r] if r["path"] != twin + ".json" else [{**r, "sha256": None}] * 2)]
+            with patch.object(self.drive, "list_texts", twins):
+                self.assertEqual(self.cycle(), expected)
+
     def test_newest_decision_read_back_empty_never_lets_an_older_one_act(self) -> None:
         self.decide_note("a", "CORRIGIR", NEW)
         self.decide_note("b")
@@ -163,6 +192,102 @@ class NoteReviewTests(FlowCase):
         self.decide_note()
         self.assertEqual(self.cycle(), {"checked": 1})
         self.assertEqual(note_state.note_state(self.text()), note_state.VALIDATED + note_state.ADDED_CHECKED)
+        master = self.drive.base / note_state.MASTER
+        self.assertIn("- validada por André, com acréscimo conferido pelo Claude\n", master.read_text(encoding="utf-8"))
+        self.path.write_bytes(self.path.read_bytes() + b"\nOutra linha.\n")
+        self.cycle()
+        self.assertIn(") [REFERENCE] - automática\n", master.read_text(encoding="utf-8"))
+
+    def test_note_changed_by_hand_is_not_called_checked_any_more(self) -> None:
+        self.decide_note()
+        self.cycle()
+        master = self.drive.base / note_state.MASTER
+        self.assertIn("- conferida pelo Claude\n", master.read_text(encoding="utf-8"))
+        checked = self.path.read_bytes()
+        self.path.write_bytes(checked + b"\nMinha linha.\n")
+        for _ in range(2):  # also when the changed text is all the cycle has seen
+            self.cycle()
+            self.assertIn("- automática\n", master.read_text(encoding="utf-8"))
+        self.path.write_bytes(checked)
+        self.cycle()
+        self.assertIn("- conferida pelo Claude\n", master.read_text(encoding="utf-8"))
+
+    def test_addition_of_the_cycle_keeps_the_check_only_over_a_checked_text(self) -> None:
+        for edit, shown in ((b"", "- conferida pelo Claude, com acréscimo automático\n"),
+                            (b"\nMinha linha.\n", "- automática\n")):
+            self.setUp()
+            self.decide_note()
+            self.cycle()
+            self.path.write_bytes(self.path.read_bytes() + edit)
+            (self.drop / "a.txt").write_text("A ferramenta anterior exporta tudo em PDF e guarda o que existe.\n")
+            self.decide = lambda item: decision(
+                item, "UPDATE", record_type="TECHNOLOGY", route="02_WEB_DEVELOPMENT/UI_COMPONENTS",
+                target_record_id=PRIOR_ID, record_markdown="TITLE: Prior Tool",
+                claims=[{"text": "Exporta tudo em PDF", "evidence_quote": "ferramenta anterior exporta tudo em PDF"}])
+            self.cycle()
+            self.assertIn("Exporta tudo em PDF", self.text())
+            self.assertIn(shown, (self.drive.base / note_state.MASTER).read_text(encoding="utf-8"))
+
+    def sign(self, line: str | None) -> None:
+        kept = [x for x in self.text().split("\n") if not x.startswith("validado_por:")]
+        if line:
+            kept.insert(1, "validado_por: " + line)
+        self.path.write_bytes("\n".join(kept).encode())
+
+    def shown(self) -> str:
+        master = (self.drive.base / note_state.MASTER).read_text(encoding="utf-8")
+        line, = [x for x in master.split("\n") if ") [REFERENCE] - " in x]
+        return line.partition(") [REFERENCE] - ")[2]
+
+    def test_validated_note_that_changes_is_automatic_until_andre_signs_again(self) -> None:
+        self.sign("André")
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.VALIDATED)
+        signed = self.path.read_bytes()
+        self.path.write_bytes(signed + b"\nOutra linha.\n")
+        for _ in range(2):
+            self.cycle()
+            self.assertEqual(self.shown(), note_state.AUTOMATIC)
+        self.path.write_bytes(signed)  # the text he validated came back
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.VALIDATED)
+        self.path.write_bytes(signed + b"\nOutra linha.\n")
+        self.sign("André (2027-01-05)")
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.VALIDATED)
+        self.path.write_bytes(self.path.read_bytes() + b"\nMais uma.\n")
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.AUTOMATIC)
+        for line, shown in ((None, note_state.AUTOMATIC), ("André (2027-01-05)", note_state.VALIDATED)):
+            self.sign(line)  # taken off, seen by a cycle, and written again
+            self.cycle()
+            self.assertEqual(self.shown(), shown)
+
+    def test_check_of_a_changed_note_is_not_said_as_the_word_of_andre(self) -> None:
+        self.sign("André")
+        self.cycle()
+        self.path.write_bytes(self.path.read_bytes() + b"\nOutra linha.\n")
+        self.decide_note()
+        self.assertEqual(self.cycle(), {"checked": 1})
+        self.assertEqual((self.shown(), note_state.note_state(self.text())), (note_state.CHECKED, note_state.CHECKED))
+        self.assertIn("Outra linha.", self.text())
+
+    def test_work_of_the_cycle_keeps_the_validation(self) -> None:
+        self.sign("André")
+        self.cycle()
+        (self.drop / "a.txt").write_text("A ferramenta anterior exporta tudo em PDF e guarda o que existe.\n")
+        self.decide = lambda item: decision(
+            item, "UPDATE", record_type="TECHNOLOGY", route="02_WEB_DEVELOPMENT/UI_COMPONENTS",
+            target_record_id=PRIOR_ID, record_markdown="TITLE: Prior Tool",
+            claims=[{"text": "Exporta tudo em PDF", "evidence_quote": "ferramenta anterior exporta tudo em PDF"}])
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.VALIDATED + note_state.ADDED)
+        self.decide_note()
+        self.assertEqual(self.cycle(), {"checked": 1})
+        self.assertEqual(self.shown(), note_state.VALIDATED + note_state.ADDED_CHECKED)
+        self.path.write_bytes(self.path.read_bytes() + b"\nOutra linha.\n")
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.AUTOMATIC)
 
     def test_notice_of_a_cut_reading_stays(self) -> None:
         old = "# T\n\n" + NOTICE + "\n>\n> " + CUT_NOTICE + "\n\nx\n"
@@ -191,6 +316,48 @@ class NoteReviewTests(FlowCase):
                 self.cycle()
         self.assertIn("- conferida pelo Claude\n", master.read_text(encoding="utf-8"))
         self.assertEqual(self.cycle(), {})
+
+    def validated_in_index(self) -> Path:
+        self.path.write_bytes(self.path.read_bytes().replace(
+            b"TITLE: Prior Tool\n", "TITLE: Prior Tool\nvalidado_por: André\n".encode()))
+        self.cycle()
+        master = self.drive.base / note_state.MASTER
+        self.assertIn("- validada por André\n", master.read_text(encoding="utf-8"))
+        self.decide_note(choice="CORRIGIR", text=NEW)
+        return master
+
+    def test_word_taken_back_during_the_cycle_never_returns_to_the_index(self) -> None:
+        self.validated_in_index()
+        master, real = self.drive.base / note_state.MASTER, self.drive.pull
+
+        def pull(root):  # André takes his word back right after the cycle read the library
+            real(root)
+            self.path.write_bytes(self.path.read_bytes().replace("validado_por: André\n".encode(), b""))
+        with patch.object(self.drive, "pull", pull):
+            self.assertEqual(self.cycle(), {"stale": 1})
+        self.assertNotIn("validada por André", master.read_text(encoding="utf-8"))
+        self.assertIn("- automática\n", master.read_text(encoding="utf-8"))
+
+    def test_note_waits_while_the_index_cannot_drop_the_word_of_andre(self) -> None:
+        master, before = self.validated_in_index(), self.text()
+        with patch.object(note_state, "publish", side_effect=cycle.CycleError("silent")):
+            self.assertEqual((self.cycle(), self.states()), ({"unconfirmed": 1}, []))
+        self.assertEqual(self.text(), before)
+        self.assertEqual(self.cycle(), {"corrected": 1})
+        self.assertIn("- conferida pelo Claude\n", master.read_text(encoding="utf-8"))
+
+    def test_index_never_gives_the_word_of_andre_to_a_new_text(self) -> None:
+        master, real = self.validated_in_index(), note_state.publish
+
+        def only_before(root, remote, shipper, lowered=()):
+            if not lowered:  # Drive stops answering right after the correction
+                raise cycle.CycleError("silent")
+            return real(root, remote, shipper, lowered)
+        with patch.object(note_state, "publish", only_before):
+            self.assertEqual(self.cycle(), {"corrected": 1})
+        self.assertNotIn("validada por André", master.read_text(encoding="utf-8"))
+        self.cycle()
+        self.assertIn("- conferida pelo Claude\n", master.read_text(encoding="utf-8"))
 
     def test_interrupted_write_is_finished(self) -> None:
         self.decide_note(choice="CORRIGIR", text=NEW)
@@ -247,10 +414,45 @@ class ProjectNoteReviewTests(NoteReviewTests):
                       (self.drive.base / note_state.MASTER).read_text(encoding="utf-8"))
         self.assertEqual(self.cycle(), {})
 
+    def test_index_never_gives_the_word_of_andre_to_a_new_project_text(self) -> None:
+        path = self.drive.base / project_references.RECEIPTS / f"{self.ITEM}.json"
+        path.write_bytes(json.dumps({**json.loads(path.read_bytes()), "validado_por": "André"}).encode())
+        self.cycle()
+        master, real = self.drive.base / note_state.MASTER, note_state.publish
+        self.assertIn("`Referências/Alfa.md` - validada por André\n", master.read_text(encoding="utf-8"))
+        self.ask()
+
+        def only_before(root, remote, shipper, lowered=()):
+            if not lowered:
+                raise cycle.CycleError("silent")
+            return real(root, remote, shipper, lowered)
+        with patch.object(note_state, "publish", only_before):
+            self.assertEqual(self.cycle(), {"corrected": 1})
+        self.assertNotIn("validada por André", master.read_text(encoding="utf-8"))
+
     def test_project_note_checked(self) -> None:
         self.ask(choice="CONFERIDA", text=None)
         self.assertEqual(self.cycle(), {"checked": 1})
         self.assertIn("Texto.\n", self.file.read_text(encoding="utf-8"))
+
+    def test_note_saved_with_windows_line_breaks_keeps_its_sections(self) -> None:
+        old = (self.file.read_text(encoding="utf-8").rstrip("\n") + "\n\n## TEXTO LIDO\n\nlido\n").replace("\n", "\r\n")
+        self.file.write_bytes(old.encode())
+        self.ask()
+        self.assertEqual(self.cycle(), {"corrected": 1})
+        new = self.file.read_bytes().decode()
+        self.assertIn("## TEXTO LIDO\n\nlido\n", new)
+        self.assertEqual((new.count("## ORIGEM"), "\r" in new), (old.count("## ORIGEM"), False))
+
+    def test_check_never_replaces_the_word_of_andre_on_a_project_note(self) -> None:
+        path = self.drive.base / project_references.RECEIPTS / f"{self.ITEM}.json"
+        path.write_bytes(json.dumps({**json.loads(path.read_bytes()), "validado_por": "André"}).encode())
+        self.ask(choice="CONFERIDA", text=None)
+        self.assertEqual((self.cycle(), self.states()), ({"checked": 1}, ["DONE"]))
+        self.assertEqual(self.file.read_bytes(), self.OLD.encode())
+        self.assertIn("`Referências/Alfa.md` - validada por André\n",
+                      (self.drive.base / note_state.MASTER).read_text(encoding="utf-8"))
+        self.assertEqual(self.cycle(), {})
 
     def test_version_changed_by_hand_can_be_checked_again(self) -> None:
         self.ask(choice="CONFERIDA", text=None)
