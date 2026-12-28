@@ -269,7 +269,7 @@ class Reviews:
 
     def run(self) -> dict[str, int]:
         waiting = []
-        for row in self.remote.list_sources(DECISIONS):
+        for row in self.remote.list_texts(DECISIONS, MAX_DECISION_BYTES):
             sha = row["sha256"]
             if not isinstance(sha, str) or not SHA.fullmatch(sha):
                 self.counts["notes_invalid"] += 1

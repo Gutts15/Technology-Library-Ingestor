@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -60,6 +61,9 @@ class DirRemote:
 
     def list_decisions(self):
         return self.list_sources(cycle.review_decisions.DECISIONS)
+
+    def list_texts(self, folder, limit):
+        return self.list_sources(folder)
 
     def list_sources(self, folder=cycle.DROP):
         drop = self.base / folder
@@ -479,6 +483,38 @@ class LastRunTests(unittest.TestCase):
         self.assertEqual(list(self.signal.parent.iterdir()), [self.lease])
         self.remote_payload()
         self.assert_protected()
+
+
+class ListTextsTests(unittest.TestCase):
+    """Files made by the reviewer's app come without a hash in Drive's listing."""
+
+    def listed(self, copied: bytes | None) -> list:
+        remote = cycle.RcloneRemote("tl:")
+        rows = [{"Path": "a.json", "Size": 5, "Hashes": {"sha256": "a" * 64}, "ID": "1", "ModTime": "t"},
+                {"Path": "b.json", "Size": 5, "ID": "2", "ModTime": "t"},
+                {"Path": "huge.json", "Size": 999, "ID": "3", "ModTime": "t"}]
+        asked = []
+
+        def run(args, data=None, timeout=120):
+            if args[0] == "lsjson":
+                return subprocess.CompletedProcess(args, 0, json.dumps(rows).encode(), b"")
+            asked.append(Path(args[args.index("--files-from-raw") + 1]).read_text(encoding="utf-8"))
+            if copied is not None:
+                Path(args[2]).mkdir()
+                (Path(args[2]) / "b.json").write_bytes(copied)
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+
+        remote._run = run
+        out = [r["sha256"] for r in remote.list_texts("folder", 100)]
+        self.assertEqual(asked, ["b.json\n"])  # only the small ones without a hash are fetched
+        return out
+
+    def test_missing_hash_is_made_from_the_bytes(self) -> None:
+        self.assertEqual(self.listed(b"12345"), ["a" * 64, hashlib.sha256(b"12345").hexdigest(), None])
+
+    def test_file_that_did_not_come_whole_stays_without_a_hash(self) -> None:
+        self.assertEqual(self.listed(None), ["a" * 64, None, None])
+        self.assertEqual(self.listed(b"123"), ["a" * 64, None, None])
 
 
 if __name__ == "__main__":

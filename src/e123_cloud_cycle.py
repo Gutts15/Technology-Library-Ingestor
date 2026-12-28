@@ -166,7 +166,24 @@ class RcloneRemote:
         return [r for r in self.list_sources(drop_exit.REVIEW) if r["id"]]
 
     def list_decisions(self) -> list[dict[str, Any]]:
-        return self.list_sources(review_decisions.DECISIONS)
+        return self.list_texts(review_decisions.DECISIONS, review_decisions.MAX_DECISION_BYTES)
+
+    def list_texts(self, folder: str, limit: int) -> list[dict[str, Any]]:
+        """list_sources for small texts. Drive gives no hash for files made by some
+        apps, the reviewer's among them: those are fetched and hashed here."""
+        rows = self.list_sources(folder)
+        bare = [r for r in rows if r["sha256"] is None and 0 <= r["size"] <= limit]
+        if bare:
+            with tempfile.TemporaryDirectory(prefix="tl-texts-") as temp:
+                names, there = Path(temp) / "names.txt", Path(temp) / "files"
+                names.write_text("".join(r["path"] + "\n" for r in bare), encoding="utf-8")
+                self._run(["copy", self.base + folder, str(there), "--files-from-raw", str(names),
+                           "--stats", "0"], timeout=300)
+                for row in bare:  # one that did not come stays without a hash
+                    raw = (there / row["path"]).read_bytes() if (there / row["path"]).is_file() else b""
+                    if len(raw) == row["size"]:
+                        row["sha256"] = hashlib.sha256(raw).hexdigest()
+        return rows
 
     def list_sources(self, folder: str = DROP) -> list[dict[str, Any]]:
         rows = self._list(folder, "--hash", "--hash-type", "sha256")
