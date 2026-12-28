@@ -691,7 +691,7 @@ NO_PLURAL = {"WINDOWS", "HTTPS", "LDAPS", "IMAPS", "SMTPS", "FTPS", "MQTTS", "CO
 
 def singular(word: str) -> str:
     """Without the S of a plural. CANVAS, ANALYSIS, CORPUS and ACCESS have none."""
-    plural = len(word) > 3 and word.isalpha() and word not in NO_PLURAL and re.search("[^AIUS]S$", word)
+    plural = len(word) > 3 and word.isalpha() and word not in NO_PLURAL and re.search("([^AIUS]|^API)S$", word)
     return word[:-1] if plural else word
 
 
@@ -722,13 +722,16 @@ def known_folder(name: str, existing: list[str], *, domain: bool = False) -> str
     any word, such as TRAILS and TRIALS: a folder too many is better than a note in the wrong one.
     The number of a domain is no part of its name; it only decides between several.
     """
+    def plain(folder: str) -> str:
+        return re.sub(r"^[0-9]{2}_", "", folder) if domain else folder
+
     def words(folder: str) -> list[str]:
-        return folder_words(re.sub(r"^[0-9]{2}_", "", folder) if domain else folder)
+        return folder_words(plain(folder))
 
     if name in existing or len(name) > 100:
         return name
     short = {e for e in existing if len(e) <= 100}
-    found = {e for e in short if words(e) == words(name)}
+    found = {e for e in short if plain(e) == plain(name)} or {e for e in short if words(e) == words(name)}
     if domain and not found:
         found = {e for e in short if len(words(e)) == len(words(name)) and all(map(slipped, words(e), words(name)))}
     if domain and len(found) > 1:

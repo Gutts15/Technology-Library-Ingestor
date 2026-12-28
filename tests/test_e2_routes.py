@@ -32,6 +32,12 @@ class FolderNameTests(unittest.TestCase):
             with self.subTest(slip=slip):
                 self.assertEqual(fixed("04_AI_AGENTS/" + slip), "04_AI_AGENTS/WORKFLOWS")
         self.assertEqual(fixed("04_AI_AI_AGENTS/MODEL"), "04_AI_AGENTS/MODELS")
+        self.assertEqual(fixed("02_WEB_DEVELOPMENT/APIS", routes=["02_WEB_DEVELOPMENT/API"]), "02_WEB_DEVELOPMENT/API")
+
+    def test_a_domain_without_its_number_is_found_even_beside_a_twin(self):
+        routes = ["04_AI_AGENTS/MODELS", "04_AI_AI_AGENTS/WORKFLOWS"]
+        self.assertEqual(fixed("AI_AGENTS/MODELS", routes=routes), "04_AI_AGENTS/MODELS")
+        self.assertEqual(fixed("AI_AI_AGENTS/WORKFLOWS", routes=routes), "04_AI_AI_AGENTS/WORKFLOWS")
 
     def test_a_category_is_compared_only_inside_its_own_domain(self):
         self.assertEqual(fixed("02_WEB_DEVELOPMENT/WORKFLOW"), "02_WEB_DEVELOPMENT/WORKFLOW")
