@@ -32,6 +32,8 @@ OWN = {".gitattributes": b"* -text\n", "LEIA-ME.md": (
     "Feita toda semana, só com o texto das notas. A biblioteca de verdade fica no Google Drive.\n\n"
     "- Para recuperar uma nota: abra o arquivo aqui e copie o texto de volta para o Drive.\n"
     "- Para recuperar uma nota apagada ou uma versão antiga: veja o histórico (\"Commits\").\n").encode("utf-8")}
+# The line the cycle writes under ORIGEM in each note of a project folder.
+OWN_NOTE = "Nota criada pelo ciclo da Technology Library.".encode("utf-8")
 MAX_FILES, MAX_FILE_BYTES = 5000, 1024 * 1024
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # Published by GitHub at https://api.github.com/meta
@@ -79,8 +81,9 @@ def library_notes(remote: Any) -> dict[str, bytes]:
     return out
 
 
-def project_notes(remote: Any) -> dict[str, bytes]:
-    out = {}
+def project_notes(remote: Any) -> tuple[dict[str, bytes], int]:
+    """The notes, and how many files were left out for not being the cycle's own."""
+    out, foreign = {}, 0
     for row in remote.list_sources(RECEIPTS):
         raw = remote.read(f"{RECEIPTS}/{row['path']}")
         if not isinstance(raw, bytes):
@@ -103,11 +106,13 @@ def project_notes(remote: Any) -> dict[str, bytes]:
             continue
         if len(there) > MAX_FILE_BYTES or hashlib.sha256(there).hexdigest() != remote.project_sha256(folder, path):
             raise BackupError("project_note_not_read")
-        name = safe(f"{PROJECT_FOLDER}/{key}/{parts[1]}")
-        if out.get(name, there) != there:  # the same name in two folders: keep both
-            name = f"{name[:-3]} ({hashlib.sha256(folder.encode()).hexdigest()[:8]}).md"
-        out[name] = there
-    return out
+        if OWN_NOTE not in there:  # another file, put there under the same name
+            foreign += 1
+            continue
+        # The whole ID of the receipt: two notes never share a name, and a name never changes.
+        item = row["path"].removesuffix(".json")
+        out[safe(f"{PROJECT_FOLDER}/{key}/{parts[1][:-3].removesuffix(f' ({item[:8]})')} ({item}).md")] = there
+    return out, foreign
 
 
 class Repository:
@@ -150,14 +155,14 @@ def restored(folder: Path) -> dict[str, str]:
 
 
 def backup(remote: Any, repository: Repository, day: str) -> dict[str, int]:
-    library, projects = library_notes(remote), project_notes(remote)
+    library, (projects, foreign) = library_notes(remote), project_notes(remote)
     files = {**OWN, **library, **projects}
     with tempfile.TemporaryDirectory(prefix="tl-backup-") as temp:
         changed = repository.store(Path(temp) / "work", files, day)
         repository.clone(Path(temp) / "restore")
         if restored(Path(temp) / "restore") != {n: hashlib.sha256(r).hexdigest() for n, r in files.items()}:
             raise BackupError("restore_differs")
-    return {"library": len(library), "projects": len(projects), "changed": int(changed), "restored": len(files)}
+    return {"library": len(library), "projects": len(projects), "foreign": foreign, "changed": int(changed), "restored": len(files)}
 
 
 def main() -> int:

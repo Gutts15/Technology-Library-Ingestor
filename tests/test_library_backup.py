@@ -15,6 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import library_backup as backup  # noqa: E402
 
 
+OWN = "# Nota\n\n- Nota criada pelo ciclo da Technology Library. Estado: automática.\n".encode()
+
+
 class FakeDrive:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
@@ -51,7 +54,7 @@ class BackupTests(unittest.TestCase):
             "99_INBOX/DROP_HERE/private.md": b"never",
         }
         self.receipt("a", "P08", "Referências/Nota.md")
-        self.drive.projects[("folder", "Referências/Nota.md")] = b"# project note\n"
+        self.drive.projects[("folder", "Referências/Nota.md")] = OWN
 
     def receipt(self, name: str, key: str, path: str, state: str = "DONE",
                 folder: str = "folder") -> None:
@@ -67,9 +70,9 @@ class BackupTests(unittest.TestCase):
         self.receipt("b", "BOOKS", "Sugestões/Livro.md")
         self.receipt("c", "P01", "Referências/Pendente.md", "PLANNED")
         counts = backup.backup(self.drive, self.repository, "2026-12-28")
-        self.assertEqual(counts, {"library": 2, "projects": 1, "changed": 1, "restored": 5})
+        self.assertEqual(counts, {"library": 2, "projects": 1, "foreign": 0, "changed": 1, "restored": 5})
         self.assertEqual(self.copy(), {".gitattributes", "LEIA-ME.md", "00_LIBRARY/MASTER_INDEX.md",
-                                       "00_LIBRARY/A/tool.md", "Referências/P08/Nota.md"})
+                                       "00_LIBRARY/A/tool.md", "Referências/P08/Nota (a).md"})
         self.assertEqual(backup.backup(self.drive, self.repository, "2027-01-04")["changed"], 0)
 
     def test_other_files_and_subfolders_are_left_out(self) -> None:
@@ -78,10 +81,23 @@ class BackupTests(unittest.TestCase):
         self.drive.projects[("folder", "Referências/Original.pdf")] = b"%PDF"
         self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["projects"], 1)
 
-    def test_same_name_in_two_folders_keeps_both(self) -> None:
+    def test_same_name_and_text_in_two_folders_keeps_both_under_fixed_names(self) -> None:
         self.receipt("b", "P08", "Referências/Nota.md", folder="other")
-        self.drive.projects[("other", "Referências/Nota.md")] = b"# another note\n"
+        self.drive.projects[("other", "Referências/Nota.md")] = OWN
         self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["projects"], 2)
+        self.assertLessEqual({"Referências/P08/Nota (a).md", "Referências/P08/Nota (b).md"}, self.copy())
+
+    def test_the_short_id_in_the_name_becomes_the_whole_id(self) -> None:
+        self.receipt("4f324939d5d4", "P08", "Referências/Alfa (4f324939).md")
+        self.drive.projects[("folder", "Referências/Alfa (4f324939).md")] = OWN
+        backup.backup(self.drive, self.repository, "2026-12-28")
+        self.assertIn("Referências/P08/Alfa (4f324939d5d4).md", self.copy())
+
+    def test_file_of_the_owner_under_the_name_of_a_note_is_never_copied(self) -> None:
+        self.drive.projects[("folder", "Referências/Nota.md")] = b"# private notes\n"
+        counts = backup.backup(self.drive, self.repository, "2026-12-28")
+        self.assertEqual((counts["projects"], counts["foreign"]), (0, 1))
+        self.assertNotIn("Referências/P08/Nota (a).md", self.copy())
 
     def test_a_note_cut_in_the_middle_is_refused(self) -> None:
         self.drive.hashes[("folder", "Referências/Nota.md")] = "0" * 64
