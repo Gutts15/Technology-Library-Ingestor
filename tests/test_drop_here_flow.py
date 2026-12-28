@@ -319,8 +319,10 @@ class DropHereFlowTests(FlowCase):
         self.assertIn("retains existing knowledge", asked[2])  # the one it ended up pointing at
 
     def test_every_word_of_a_command_is_checked(self) -> None:
-        seen = "Rode npm install pacote e pronto"
+        seen = "Rode npm install pacote e pronto. Depois npm install react lodash"
         for line, bad in (("npm install pacote outro", True), ("`npm install pacote outro`", True),
+                          ("npm install pacote e pronto", False), ("npm install react lodash", False),
+                          ("npm install react lodash express", True),
                           ("npm install pacote para instalar", False), ("npm install pacote.", False),
                           ("npm install pacote", False)):
             self.assertEqual(bool(e2.foreign_terms(line, seen)), bad, line)
@@ -359,7 +361,7 @@ class DropHereFlowTests(FlowCase):
     def test_only_a_plain_signature_is_a_validation(self) -> None:
         for value, state in (("ciclo (automática, ainda não conferida)", note_state.AUTOMATIC), ("", note_state.AUTOMATIC),
                              (None, note_state.AUTOMATIC), ("André ainda não conferiu", note_state.AUTOMATIC),
-                             ("André (falta ver)", note_state.AUTOMATIC), ("Andréa", note_state.AUTOMATIC),
+                             ("André (falta ver)", note_state.AUTOMATIC), ("André (aguardando validação)", note_state.AUTOMATIC), ("Andréa", note_state.AUTOMATIC),
                              ("André", note_state.VALIDATED), ("André, 2026-12-10", note_state.VALIDATED),
                              ("Claude (conferida com o original em 2026-12-28)", note_state.CHECKED)):
             self.assertEqual(note_state.signed(value), state, value)

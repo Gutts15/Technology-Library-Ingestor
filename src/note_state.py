@@ -27,8 +27,9 @@ MASTER = LIBRARY + "/MASTER_INDEX.md"
 AUTOMATIC, CHECKED, VALIDATED = "automática", "conferida pelo Claude", "validada por André"
 ADDED = ", com acréscimo automático"
 KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*:(.*)$")
-# A name alone, or with a date or a remark in brackets. Any other sentence is not a validation.
-SIGNED = re.compile(r"(?i)^(claude|andr[ée])(?:,? (?:em )?\d[\d/:. -]*|\s*\([^()]*\))?\.?$")
+# A name alone or with a date. Any other words ("aguardando validação") are not a validation.
+SIGNED = re.compile(r"(?i)^(claude|andr[ée])(?:,? (?:em )?\d[\d/:. -]*"
+                    r"|\s*\((?:conferida com o original )?(?:em )?\d[\d/:. -]*\))?\.?$")
 PROJECT_NOTES = "\n## NOTAS EM PASTAS DE PROJETO\n"
 
 
@@ -45,7 +46,7 @@ def header(text: str) -> dict[str, str]:
 
 def signed(value: Any) -> str:
     match = SIGNED.match(value) if isinstance(value, str) else None
-    if not match or re.search(r"(?i)\b(?:não|nao|sem|falta|pendente)\b", value):
+    if not match:
         return AUTOMATIC
     return CHECKED if match[1].casefold() == "claude" else VALIDATED
 
