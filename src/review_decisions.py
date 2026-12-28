@@ -20,6 +20,7 @@ written before a move and DONE after it was seen.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -136,6 +137,9 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
     listed = remote.list_decisions()
     if not listed:
         return [], counts
+    if unread := sum(r.get("unread", False) for r in listed):
+        counts["review_unread"] += unread  # they may be the newest words: decide nothing now
+        return [], counts
     names = [r["path"] for r in listed]
     files, before = waiting(remote), arrived(root)
     newest: dict[str, dict] = {}
@@ -164,7 +168,8 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
             break  # the rest is older and waits
         reads += known.get("state") != "PLANNED"  # a started move is always looked at again
         raw = remote.read(DECISIONS + "/" + row["path"]) if row["size"] <= MAX_DECISION_BYTES else b""
-        if not isinstance(raw, bytes):
+        if not isinstance(raw, bytes) or (
+                row["size"] <= MAX_DECISION_BYTES and hashlib.sha256(raw).hexdigest() != sha):
             # It may be the newest word about any of the files: decide nothing now.
             counts["review_unread"] += 1
             return [], counts

@@ -269,7 +269,11 @@ class Reviews:
 
     def run(self) -> dict[str, int]:
         waiting = []
-        for row in self.remote.list_sources(DECISIONS):
+        rows = self.remote.list_texts(DECISIONS, MAX_DECISION_BYTES)
+        if unread := sum(r.get("unread", False) for r in rows):
+            self.counts["notes_unread"] += unread  # they may be the newest words: decide nothing now
+            return self.counts
+        for row in rows:
             sha = row["sha256"]
             if not isinstance(sha, str) or not SHA.fullmatch(sha):
                 self.counts["notes_invalid"] += 1
@@ -285,7 +289,7 @@ class Reviews:
         found = []
         for row in started[:MAX_DECISIONS] + fresh[:MAX_DECISIONS]:  # silent folders never take the place of new ones
             raw = self.remote.read(DECISIONS + "/" + row["path"]) if row["size"] <= MAX_DECISION_BYTES else b""
-            if not isinstance(raw, bytes) or (raw and sha256(raw) != row["sha256"]):
+            if not isinstance(raw, bytes) or (row["size"] <= MAX_DECISION_BYTES and sha256(raw) != row["sha256"]):
                 self.counts["notes_unread"] += 1  # it may be the newest word: decide nothing now
                 return self.counts
             found.append((row["sha256"], parse(raw), row["mtime"]))
