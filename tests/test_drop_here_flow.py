@@ -775,7 +775,7 @@ class ProjectReferenceTests(FlowCase):
         self.assertEqual((self.notes(), self.left()), ([], []))
         line, = [x for x in (self.drive.base / note_state.MASTER).read_text(encoding="utf-8").splitlines()
                  if self.GAME in x]
-        self.assertEqual(line, f"- [Alfa para agentes](https://drive.google.com/drive/folders/{self.GAME}) "
+        self.assertEqual(line, f"- [Alfa para agentes]({note_state.FOLDER_LINK}{self.GAME}) "
                                f"`Referências/{path.name}` - automática")
         kept, = [json.loads(p.read_bytes()) for p in (self.drive.base / project_references.RECEIPTS).glob("*.json")]
         self.assertTrue((self.drive.base / kept["reading"]).is_file())

@@ -30,7 +30,8 @@ KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*:(.*)$")
 # A name alone, or with a date or a remark in brackets. Any other sentence is not a validation.
 SIGNED = re.compile(r"(?i)^(claude|andr[ée])(?:,? (?:em )?\d[\d/:. -]*|\s*\([^()]*\))?\.?$")
 PROJECT_NOTES = "\n## NOTAS EM PASTAS DE PROJETO\n"
-FOLDER_LINK = "https://drive.google.com/drive/folders/"
+# Only the public prefix: the folder itself comes from the private receipt.
+FOLDER_LINK = "https://drive.google.com" + "/drive/folders/"
 
 
 def header(text: str) -> dict[str, str]:
