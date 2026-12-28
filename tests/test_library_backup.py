@@ -36,9 +36,6 @@ class FakeDrive:
     def read(self, name: str):
         return self.files.get(name, False)
 
-    def list_texts(self, folder: str, limit: int) -> list[dict]:
-        return self.list_sources(folder)
-
     def project_list(self, folder: str):
         if folder in self.silent:
             return None
@@ -143,13 +140,42 @@ class BackupTests(unittest.TestCase):
             self.assertIn(said, out.getvalue())
 
     def test_two_library_files_under_one_name_are_both_kept(self) -> None:
-        real = self.drive.list_texts
+        real = self.drive.list_sources
         texts = {"one": b"# um\n", "two": b"# dois\n"}
-        self.drive.list_texts = lambda *a: real(*a) + [
-            {"path": "A/dup.md", "size": len(r), "sha256": None, "id": i} for i, r in texts.items()]
+        self.drive.list_sources = lambda folder: real(folder) + [
+            {"path": "A/dup.md", "size": len(r), "sha256": None, "id": i} for i, r in texts.items()
+            if folder == backup.LIBRARY]
         self.drive.by_id = lambda i: texts.get(i, OWN)
         self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["library"], 4)
         self.assertEqual(len([n for n in self.copy() if n.startswith("00_LIBRARY/A/dup [")]), 2)
+
+    def test_a_name_never_takes_the_place_of_another(self) -> None:
+        self.test_two_library_files_under_one_name_are_both_kept()
+        self.drive.files[f"00_LIBRARY/A/dup [{backup.code('one')}].md"] = b"# outra\n"
+        with self.assertRaisesRegex(backup.BackupError, "name_collision"):
+            backup.backup(self.drive, self.repository, "2027-01-04")
+
+    def test_long_library_name_without_a_hash_is_read_by_its_id(self) -> None:
+        real, raw = self.drive.list_sources, b"# x\n"
+        self.drive.list_sources = lambda folder: real(folder) + [
+            {"path": "ã" * 140 + ".md", "size": len(raw), "sha256": None, "id": "long"}] * (folder == backup.LIBRARY)
+        self.drive.by_id = lambda i: raw if i == "long" else OWN
+        self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["library"], 3)
+
+    def test_example_of_a_note_in_a_file_of_the_owner_is_not_a_note(self) -> None:
+        self.drive.projects = {("folder", "Referências/Meu.md"): b"# Meu\n\n```\n" + OWN + b"```\n"}
+        counts = backup.backup(self.drive, self.repository, "2026-12-28")
+        self.assertEqual((counts["projects"], counts["foreign"]), (0, 1))
+
+    def test_two_folders_of_one_name_are_both_listed(self) -> None:
+        drive = backup.Drive("tl:")
+        def run(args, **_):
+            place = args[-1]
+            rows = ([{"Name": "Referências", "ID": i} for i in ("one", "two")] if place == "folder" else
+                    [{"Name": f"{place}.md", "ID": "id-" + place, "Size": 1}] if place in ("one", "two") else [])
+            return subprocess.CompletedProcess(args, 0, json.dumps(rows).encode(), b"")
+        drive._run = run
+        self.assertEqual([r["name"] for r in drive.project_list("folder")], ["one.md", "two.md"])
 
     def test_long_library_name_fits(self) -> None:
         for end in "ab":
@@ -243,7 +269,7 @@ class DriveCommandTests(unittest.TestCase):
         drive = backup.Drive("tl:")
 
         def run(args, data=None, timeout=120):
-            code, out = answers[" ".join(args[:2])]
+            code, out = answers[" ".join(args[:2]) + ("" if args[0] == "backend" else args[-1])]
             if args[:2] == ["backend", "copyid"] and code == 0:
                 Path(args[4]).write_bytes(out)
             return subprocess.CompletedProcess(args, code, out, b"")
@@ -251,14 +277,14 @@ class DriveCommandTests(unittest.TestCase):
         return drive
 
     def test_only_md_files_are_listed_and_a_silent_folder_is_told_apart(self) -> None:
-        top = json.dumps([{"Name": "Referências"}]).encode()
+        top = json.dumps([{"Name": "Referências", "ID": "r"}, {"Name": "Outra", "ID": "o"}]).encode()
         rows = json.dumps([{"Name": "a.md", "ID": "1", "Size": 2, "Hashes": {"sha256": "h"}},
                            {"Name": "b.md", "ID": "2", "Size": 3}, {"Name": "c.pdf", "ID": "3", "Size": 4}]).encode()
-        listed = self.drive({"lsjson tl:": (0, top), "lsjson tl:Referências": (0, rows)}).project_list("f")
+        listed = self.drive({"lsjson tl:f": (0, top), "lsjson tl:r": (0, rows)}).project_list("f")
         self.assertEqual([(r["name"], r["id"], r["sha256"]) for r in listed], [("a.md", "1", "h"), ("b.md", "2", None)])
-        self.assertEqual(self.drive({"lsjson tl:": (0, b"[]")}).project_list("f"), [])
-        self.assertIsNone(self.drive({"lsjson tl:": (1, b"")}).project_list("f"))
-        self.assertIsNone(self.drive({"lsjson tl:": (0, top), "lsjson tl:Referências": (1, b"")}).project_list("f"))
+        self.assertEqual(self.drive({"lsjson tl:f": (0, b"[]")}).project_list("f"), [])
+        self.assertIsNone(self.drive({"lsjson tl:f": (1, b"")}).project_list("f"))
+        self.assertIsNone(self.drive({"lsjson tl:f": (0, top), "lsjson tl:r": (1, b"")}).project_list("f"))
 
     def test_a_file_is_read_by_its_id(self) -> None:
         self.assertEqual(self.drive({"backend copyid": (0, b"ok")}).by_id("1"), b"ok")

@@ -34,6 +34,7 @@ OWN = {".gitattributes": b"* -text\n", "LEIA-ME.md": (
     "- Para recuperar uma nota apagada ou uma versão antiga: veja o histórico (\"Commits\").\n").encode("utf-8")}
 # The section the cycle writes at the end of each note of a project folder.
 OWN_NOTE = re.compile(r"(?m)^## ORIGEM[ \t]*$(?:\n(?!#).*)*\n- Nota criada pelo ciclo da Technology Library\.")
+FENCED = re.compile(r"(?ms)^```.*?^```[ \t]*$")  # an example of a note is not a note
 COPIED = re.compile(r"^" + PROJECT_FOLDER + r"/.* \[([0-9a-f]{12})\]\.md$")
 MAX_FILES, MAX_FILE_BYTES = 5000, 16 * 1024 * 1024
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -51,19 +52,20 @@ class Drive(RcloneRemote):
     def project_list(self, folder_id: str) -> list[dict[str, Any]] | None:
         """The .md files straight in "Referências"; None when the project folder does not answer."""
         start = ["--files-only", "--drive-skip-gdocs", "--hash", "--hash-type", "sha256",
-                 "--drive-root-folder-id", folder_id]
+                 "--drive-root-folder-id"]
         try:
             top = self._run(["lsjson", "tl:", "--dirs-only", "--drive-root-folder-id", folder_id])
             if top.returncode != 0:
                 return None
-            if PROJECT_FOLDER not in [r["Name"] for r in json.loads(top.stdout or b"[]")]:
-                return []
-            listed = self._run(["lsjson", "tl:" + PROJECT_FOLDER, *start])
-            if listed.returncode != 0:
-                return None
-            return [{"name": r["Name"], "id": r["ID"], "size": r["Size"],
-                     "sha256": (r.get("Hashes") or {}).get("sha256")}
-                    for r in json.loads(listed.stdout or b"[]") if r["Name"].endswith(".md")]
+            out = []
+            for place in [r["ID"] for r in json.loads(top.stdout or b"[]") if r["Name"] == PROJECT_FOLDER]:
+                listed = self._run(["lsjson", "tl:", *start, place])  # by ID: two folders may share the name
+                if listed.returncode != 0:
+                    return None
+                out += [{"name": r["Name"], "id": r["ID"], "size": r["Size"],
+                         "sha256": (r.get("Hashes") or {}).get("sha256")}
+                        for r in json.loads(listed.stdout or b"[]") if r["Name"].endswith(".md")]
+            return out
         except (ValueError, KeyError, TypeError):
             return None
 
@@ -93,7 +95,7 @@ def fit(name: str) -> str:
 
 
 def library_notes(remote: Any) -> dict[str, bytes]:
-    rows = [r for r in remote.list_texts(LIBRARY, MAX_FILE_BYTES) if r["path"].endswith(".md")]
+    rows = [r for r in remote.list_sources(LIBRARY) if r["path"].endswith(".md")]
     if not rows:
         raise BackupError("library_empty")  # never a reason to empty the copy
     if len(rows) > MAX_FILES or any(r["size"] > MAX_FILE_BYTES for r in rows):
@@ -101,13 +103,16 @@ def library_notes(remote: Any) -> dict[str, bytes]:
     out, names = {}, [r["path"] for r in rows]
     for row in rows:
         name = f"{LIBRARY}/{row['path']}"
-        if names.count(row["path"]) == 1:
+        if row["sha256"] and names.count(row["path"]) == 1:
             raw = remote.read(name)
             if not isinstance(raw, bytes) or hashlib.sha256(raw).hexdigest() != row["sha256"]:
                 raise BackupError("note_not_read")
-        else:  # Drive lets two files have one name: each is read by its ID, and both are kept
+        else:  # no hash on Drive, or two files under one name: read by its ID, and both are kept
             raw = exact(remote, row, "note_not_read")
-            name = f"{name[:-3]} [{code(row['id'])}].md"
+            if names.count(row["path"]) > 1:
+                name = f"{name[:-3]} [{code(row['id'])}].md"
+        if safe(name) in out:
+            raise BackupError("name_collision")  # one would take the place of the other
         out[safe(name)] = raw
     return out
 
@@ -166,7 +171,7 @@ def project_notes(remote: Any, known: set[str]) -> tuple[dict[str, bytes], int, 
                 continue
             raw = exact(remote, row, "project_note_not_read")
             text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
-            if not note and not OWN_NOTE.search(text):
+            if not note and not OWN_NOTE.search(FENCED.sub("", text)):
                 foreign += 1
                 continue
             # Named by the file's own ID on Drive: two notes never share a name.
