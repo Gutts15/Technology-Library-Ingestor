@@ -685,33 +685,35 @@ def route_part(text: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "_", plain.upper()).strip("_")
 
 
-def folder_words(name: str) -> list[str]:
-    """What a folder name says, without its number, repeated words and plurals."""
-    words = re.sub(r"^[0-9]{2}_", "", name).split("_")
-    return sorted({w[:-1] if len(w) > 3 and w.endswith("S") else w for w in words})
+def singular(word: str) -> str:
+    return word[:-1] if len(word) > 3 and word.endswith("S") else word
 
 
 def slipped(left: str, right: str) -> bool:
-    """One letter too many, missing or swapped with the next. Another letter may be another word."""
-    if left == right:
-        return True
+    """One letter too many, missing or swapped with the next, inside a word of five letters or more.
+
+    Anything else may be another word: CHAT and CHART, MODEL and MODAL, PLAYER and LAYER, IMAGE and IMAGER.
+    """
     short, long = sorted((left, right), key=len)
-    if len(short) < 5 or short[0] != long[0]:
+    if len(short) < 5 or not (short + long).isalpha():
         return False
     if len(short) == len(long):
         return any(short[:i] + short[i + 1] + short[i] + short[i + 2:] == long for i in range(len(short) - 1))
-    return any(long[:i] + long[i + 1:] == short for i in range(len(long)))
+    return any(long[:i] + long[i + 1:] == short for i in range(1, len(long) - 1))
 
 
-def known_folder(name: str, existing: list[str]) -> str:
+def almost_same(left: str, right: str) -> bool:
+    """The same words in the same order, but for repeated words, plurals and slips."""
+    words = [list(dict.fromkeys(map(singular, name.split("_")))) for name in (left, right)]
+    return len(words[0]) == len(words[1]) and all(a == b or slipped(a, b) for a, b in zip(*words))
+
+
+def known_folder(name: str, existing: list[str], compared: Any = str) -> str:
     """The existing folder this name almost spells (04_AI_AI_AGENTS -> 04_AI_AGENTS), or the name itself."""
     if name in existing:
         return name
-    words = folder_words(name)
-    same = [e for e in existing if folder_words(e) == words]
-    near = [e for e in existing if len(folder_words(e)) == len(words)
-            and all(map(slipped, folder_words(e), words))]
-    return min(same or near or [name])
+    exact = [e for e in existing if compared(e) == compared(name)]
+    return min(exact or [e for e in existing if almost_same(compared(e), compared(name))] or [name])
 
 
 def fix_route(route: Any, record_type: Any, routes: list[str]) -> Any:
@@ -724,8 +726,9 @@ def fix_route(route: Any, record_type: Any, routes: list[str]) -> Any:
         return "SOURCES/" + category
     if len(parts) < 2:
         return route
-    known = [r.split("/") for r in routes if re.match(r"[0-9]{2}_", r)]
-    domain = known_folder(parts[0], [d for d, _ in known])  # also AI_AGENTS -> 04_AI_AGENTS
+    known = [r.split("/") for r in routes if r.count("/") == 1 and not r.startswith("SOURCES/")]
+    # The number of a domain is no part of its name: AI_AGENTS -> 04_AI_AGENTS.
+    domain = known_folder(parts[0], [d for d, _ in known], lambda d: re.sub(r"^[0-9]{2}_", "", d))
     return domain + "/" + known_folder(parts[1], [c for d, c in known if d == domain])
 
 

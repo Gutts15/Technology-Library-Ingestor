@@ -22,8 +22,8 @@ def fixed(route, record_type="TECHNOLOGY", routes=ROUTES):
 
 class FolderNameTests(unittest.TestCase):
     def test_almost_the_name_of_an_existing_domain_is_that_domain(self):
-        for slip in ("04_AI_AI_AGENTS", "04_AI_AGENT", "05_AI_AGENTS", "04_AGENTS_AI", "04_AI_AGNETS",
-                     "04_AI_AGEENTS", "AI_AI_AGENTS"):
+        for slip in ("04_AI_AI_AGENTS", "04_AI_AGENT", "05_AI_AGENTS", "04_AI_AGNETS",
+                     "04_AI_GAENTS", "04_AI_AGEENTS", "04_AI_AGENTS_AI_AGENTS", "AI_AI_AGENTS"):
             with self.subTest(slip=slip):
                 self.assertEqual(fixed(slip + "/WORKFLOWS"), "04_AI_AGENTS/WORKFLOWS")
 
@@ -45,9 +45,17 @@ class FolderNameTests(unittest.TestCase):
     def test_a_different_subject_still_gets_its_own_folder(self):
         for route in ("12_MUSIC_PRODUCTION/MIXING", "05_AI_MODELS/VISION", "12_GAMES/CODE",
                       "03_DEVELOPMENT/TOOLS", "11_GAMING/3_TOOL", "01_GAME_DEVELOPMENT/3D_ANIMATION",
-                      "02_WEB_DEVELOPMENT/UX_COMPONENTS", "04_AI_AGENTS/MODALS"):
+                      "02_WEB_DEVELOPMENT/UX_COMPONENTS", "04_AI_AGENTS/MODALS", "04_AI_AGENTS/IMAGE_TO_TEXT",
+                      "11_GAMING/32_BIT", "11_GAMING/10800P", "02_WEB_DEVELOPMENT/LAYERS",
+                      "02_WEB_DEVELOPMENT/CHARTS", "02_WEB_DEVELOPMENT/FORUMS", "02_WEB_DEVELOPMENT/PAINTER"):
             with self.subTest(route=route):
-                self.assertEqual(fixed(route), route)
+                self.assertEqual(fixed(route, routes=[
+                    *ROUTES, "04_AI_AGENTS/TEXT_TO_IMAGE", "11_GAMING/16_BIT", "11_GAMING/1080P",
+                    "02_WEB_DEVELOPMENT/PLAYERS", "02_WEB_DEVELOPMENT/CHATS", "02_WEB_DEVELOPMENT/FORMS",
+                    "02_WEB_DEVELOPMENT/PAINTE"]), route)
+
+    def test_research_is_protected_too(self):
+        self.assertEqual(fixed("RESEARCH/WORKFLOW", routes=["RESEARCH/WORKFLOWS"]), "RESEARCH/WORKFLOWS")
 
     def test_an_empty_library_takes_any_name(self):
         self.assertEqual(fixed("04_AI_AI_AGENTS/WORKFLOWS", routes=[]), "04_AI_AI_AGENTS/WORKFLOWS")

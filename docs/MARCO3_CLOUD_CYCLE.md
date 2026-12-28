@@ -172,7 +172,8 @@ Counts: `frames_videos`, `frames_failed`, `frames_waiting`, `frames_removed`.
   at the record in `target_record_id`; the item is then asked once more with that
   note in sight. Repeated claims are skipped, the new ones are still added.
 - A new note never opens a folder whose name almost spells an existing one (repeated word, plural,
-  other number, one letter too many, missing or swapped): it goes to the existing folder. The same
+  other domain number, one letter too many, missing or swapped inside a word of five letters or
+  more): it goes to the existing folder. The same
   holds between the notes of one lot. A name with another word is still a new folder.
 - Each Gemini answer is saved when it arrives, in `99_INBOX/CURATION/E2_ANSWERS` (private, one
   file per lot). If the service fails halfway, the next cycle asks only what is missing. The lot is
