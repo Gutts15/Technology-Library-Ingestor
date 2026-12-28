@@ -80,7 +80,16 @@ def safe(path: str) -> str:
     if not parts or path.startswith("/") or "\\" in path or "\n" in path or any(
             p == ".." or p.casefold() == ".git" for p in parts):
         raise BackupError("path_refused")
-    return path
+    return "/".join(fit(p) for p in parts)
+
+
+def fit(name: str) -> str:
+    """File names end at 255 bytes; a longer one is cut and marked, so that two never become one."""
+    raw = name.encode("utf-8")
+    if len(raw) <= 255:
+        return name
+    end = ".md" if name.endswith(".md") else ""
+    return raw[:200].decode("utf-8", "ignore") + f" [{hashlib.sha256(raw).hexdigest()[:12]}]" + end
 
 
 def library_notes(remote: Any) -> dict[str, bytes]:
@@ -89,13 +98,27 @@ def library_notes(remote: Any) -> dict[str, bytes]:
         raise BackupError("library_empty")  # never a reason to empty the copy
     if len(rows) > MAX_FILES or any(r["size"] > MAX_FILE_BYTES for r in rows):
         raise BackupError("library_too_big")
-    out = {}
+    out, names = {}, [r["path"] for r in rows]
     for row in rows:
-        raw = remote.read(f"{LIBRARY}/{row['path']}")
-        if not isinstance(raw, bytes) or hashlib.sha256(raw).hexdigest() != row["sha256"]:
-            raise BackupError("note_not_read")
-        out[safe(f"{LIBRARY}/{row['path']}")] = raw
+        name = f"{LIBRARY}/{row['path']}"
+        if names.count(row["path"]) == 1:
+            raw = remote.read(name)
+            if not isinstance(raw, bytes) or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+                raise BackupError("note_not_read")
+        else:  # Drive lets two files have one name: each is read by its ID, and both are kept
+            raw = exact(remote, row, "note_not_read")
+            name = f"{name[:-3]} [{code(row['id'])}].md"
+        out[safe(name)] = raw
     return out
+
+
+def exact(remote: Any, row: dict[str, Any], error: str) -> bytes:
+    """One file by its ID, as Drive describes it; without a hash there, two readings must agree."""
+    raw = remote.by_id(row["id"]) if row["id"] else None
+    if raw is None or len(raw) != row["size"] or (
+            hashlib.sha256(raw).hexdigest() != row["sha256"] if row["sha256"] else remote.by_id(row["id"]) != raw):
+        raise BackupError(error)
+    return raw
 
 
 def project_folders(remote: Any) -> tuple[dict[str, str], set[tuple[str, str]]]:
@@ -123,13 +146,14 @@ def code(file_id: str) -> str:
     return hashlib.sha256(file_id.encode("utf-8")).hexdigest()[:12]
 
 
-def project_notes(remote: Any, known: set[str]) -> tuple[dict[str, bytes], int]:
-    """The cycle's own notes, also when renamed, and how many other .md files were left out.
+def project_notes(remote: Any, known: set[str]) -> tuple[dict[str, bytes], int, int]:
+    """The cycle's own notes, also when renamed; how many other .md files were left out, and how
+    many were too big to be looked into.
 
     A note is told by its ORIGEM section, by the exact name the cycle gave it, with its ID,
     or by having been copied before: whatever the owner edits in it, it goes on being copied.
     """
-    out, foreign = {}, 0
+    out, foreign, too_big = {}, 0, 0
     folders, named = project_folders(remote)
     for folder, key in folders.items():
         rows = remote.project_list(folder)
@@ -138,11 +162,9 @@ def project_notes(remote: Any, known: set[str]) -> tuple[dict[str, bytes], int]:
         for row in rows:
             note = code(row["id"]) in known or (folder, row["name"]) in named
             if not note and row["size"] > MAX_FILE_BYTES:
-                raise BackupError("project_file_too_big")  # it may be a renamed note: never left out in silence
-            raw = remote.by_id(row["id"])
-            if raw is None or len(raw) != row["size"] or (
-                    row["sha256"] and hashlib.sha256(raw).hexdigest() != row["sha256"]):
-                raise BackupError("project_note_not_read")
+                too_big += 1  # it may be a renamed note: the others are copied, and the run says INCOMPLETE
+                continue
+            raw = exact(remote, row, "project_note_not_read")
             text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
             if not note and not OWN_NOTE.search(text):
                 foreign += 1
@@ -150,7 +172,7 @@ def project_notes(remote: Any, known: set[str]) -> tuple[dict[str, bytes], int]:
             # Named by the file's own ID on Drive: two notes never share a name.
             name = row["name"][:-3].encode("utf-8")[:200].decode("utf-8", "ignore")  # file names end at 255 bytes
             out[safe(f"{PROJECT_FOLDER}/{key}/{name} [{code(row['id'])}].md")] = raw
-    return out, foreign
+    return out, foreign, too_big
 
 
 class Repository:
@@ -205,13 +227,13 @@ def backup(remote: Any, repository: Repository, day: str) -> dict[str, int]:
         work = Path(temp) / "work"
         repository.clone(work)
         known = {m[1] for n in repository.ever(work) if (m := COPIED.search(n))}
-        library, (projects, foreign) = library_notes(remote), project_notes(remote, known)
+        library, (projects, foreign, too_big) = library_notes(remote), project_notes(remote, known)
         files = {**OWN, **library, **projects}
         changed = repository.store(work, files, day)
         repository.clone(Path(temp) / "restore")
         if restored(Path(temp) / "restore") != {n: hashlib.sha256(r).hexdigest() for n, r in files.items()}:
             raise BackupError("restore_differs")
-    return {"library": len(library), "projects": len(projects), "foreign": foreign,
+    return {"library": len(library), "projects": len(projects), "foreign": foreign, "too_big": too_big,
             "changed": int(changed), "restored": len(files)}
 
 
@@ -239,8 +261,9 @@ def main() -> int:
     except Exception:  # its text could name a file
         print("library_backup status=FAILED code=unexpected")
         return 1
-    print("library_backup status=OK " + " ".join(f"{k}={v}" for k, v in counts.items()))
-    return 0
+    status = "INCOMPLETE" if counts["too_big"] else "OK"
+    print(f"library_backup status={status} " + " ".join(f"{k}={v}" for k, v in counts.items()))
+    return 1 if counts["too_big"] else 0
 
 
 if __name__ == "__main__":

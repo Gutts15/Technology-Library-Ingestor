@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -41,7 +43,7 @@ class FakeDrive:
         if folder in self.silent:
             return None
         return [{"name": p.split("/")[1], "id": self.ids.get((f, p), f"id:{f}:{p}"), "size": len(r),
-                 "sha256": self.hashes.get((f, p)) or hashlib.sha256(r).hexdigest()}
+                 "sha256": self.hashes[(f, p)] if (f, p) in self.hashes else hashlib.sha256(r).hexdigest()}
                 for (f, p), r in self.projects.items()
                 if f == folder and p.count("/") == 1 and p.startswith("Referências/") and p.endswith(".md")]
 
@@ -89,7 +91,7 @@ class BackupTests(unittest.TestCase):
         self.receipt("b", "BOOKS", "Sugestões/Livro.md")
         self.receipt("c", "P01", "Referências/Pendente.md", "PLANNED")
         counts = backup.backup(self.drive, self.repository, "2026-12-28")
-        self.assertEqual(counts, {"library": 2, "projects": 1, "foreign": 0, "changed": 1, "restored": 5})
+        self.assertEqual(counts, {"library": 2, "projects": 1, "foreign": 0, "too_big": 0, "changed": 1, "restored": 5})
         self.assertEqual(self.copy(), {".gitattributes", "LEIA-ME.md", "00_LIBRARY/MASTER_INDEX.md",
                                        "00_LIBRARY/A/tool.md", kept("Nota")})
         self.assertEqual(backup.backup(self.drive, self.repository, "2027-01-04")["changed"], 0)
@@ -128,11 +130,40 @@ class BackupTests(unittest.TestCase):
         self.assertEqual((counts["projects"], counts["foreign"]), (1, 1))
         self.assertIn(kept("Alfa (4f324939)"), self.copy())
 
-    def test_file_too_big_to_be_read_is_never_left_out_in_silence(self) -> None:
-        self.drive.projects = {("folder", "Referências/Renomeada.md"): OWN + b"x" * backup.MAX_FILE_BYTES}
-        with self.assertRaisesRegex(backup.BackupError, "project_file_too_big"):
-            backup.backup(self.drive, self.repository, "2026-12-28")
-        self.assertEqual(self.drive.opened, [])  # it is not even read
+    def test_file_too_big_to_be_read_is_said_and_never_stops_the_others(self) -> None:
+        self.drive.projects[("folder", "Referências/Renomeada.md")] = OWN + b"x" * backup.MAX_FILE_BYTES
+        counts = backup.backup(self.drive, self.repository, "2026-12-28")
+        self.assertEqual((counts["library"], counts["projects"], counts["too_big"]), (2, 1, 1))
+        self.assertEqual(self.drive.opened, ["Referências/Nota.md"])  # it is not even read
+        for too_big, said, code in ((1, "status=INCOMPLETE", 1), (0, "status=OK", 0)):
+            with patch.dict(os.environ, {"TL_BACKUP_REPO": "a/b", "TL_BACKUP_DEPLOY_KEY": "test"}), \
+                    patch.object(backup, "backup", return_value={"too_big": too_big}), \
+                    patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(backup.main(), code)
+            self.assertIn(said, out.getvalue())
+
+    def test_two_library_files_under_one_name_are_both_kept(self) -> None:
+        real = self.drive.list_texts
+        texts = {"one": b"# um\n", "two": b"# dois\n"}
+        self.drive.list_texts = lambda *a: real(*a) + [
+            {"path": "A/dup.md", "size": len(r), "sha256": None, "id": i} for i, r in texts.items()]
+        self.drive.by_id = lambda i: texts.get(i, OWN)
+        self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["library"], 4)
+        self.assertEqual(len([n for n in self.copy() if n.startswith("00_LIBRARY/A/dup [")]), 2)
+
+    def test_long_library_name_fits(self) -> None:
+        for end in "ab":
+            self.drive.files["00_LIBRARY/A/" + "ã" * 140 + end + ".md"] = b"# x\n"
+        self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["library"], 4)
+        self.assertLessEqual(max(len(n.rsplit("/", 1)[-1].encode()) for n in self.copy()), 255)
+
+    def test_note_without_a_hash_must_be_read_twice_the_same(self) -> None:
+        self.drive.hashes[("folder", "Referências/Nota.md")] = None
+        self.assertEqual(backup.backup(self.drive, self.repository, "2026-12-28")["projects"], 1)
+        reads = iter([OWN, OWN.replace(b"a.jpg", b"b.jpg")])
+        self.drive.by_id = lambda i: next(reads)
+        with self.assertRaisesRegex(backup.BackupError, "project_note_not_read"):
+            backup.backup(self.drive, self.repository, "2027-01-04")
 
     def test_big_notes_are_copied_too(self) -> None:
         big = b"x" * (2 * 1024 * 1024)
