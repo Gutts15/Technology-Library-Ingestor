@@ -6,6 +6,7 @@ its outcome is final and proven on the private Drive:
 
   note created/updated, already known, or nothing useful -> Drive trash
   (recoverable for 30 days; never a permanent delete)
+  the same, but the note is about something to look at    -> "Referências visuais"
   doubt (HOLD, weak evidence, format we cannot open)      -> 99_INBOX/TO_REVIEW/<KIND>
   not analysed, or a technical failure                    -> stays in DROP_HERE
 
@@ -23,6 +24,7 @@ from typing import Any
 
 import e1_source_prepare
 import project_references
+import visual_originals
 from e1_lote_prepare import LOTES, Storage, past_state
 from e3_lote_state import LotStateError, related_paths, verify_settlement
 
@@ -30,7 +32,7 @@ EXITS = "99_INBOX/CURATION/DROP_EXITS"
 REVIEW = "99_INBOX/TO_REVIEW"
 MAX_EXITS = 100
 CONFIRM_LOOKS, CONFIRM_WAIT_SECONDS = 4, 5.0
-TRASH, TO_REVIEW = "TRASH", "TO_REVIEW"
+TRASH, TO_REVIEW, KEEP = "TRASH", "TO_REVIEW", "KEEP"
 FOLDERS = {"image": "IMAGES", "video": "VIDEOS", "audio": "AUDIO", "text": "TEXT",
            "document": "DOCUMENTS", "spreadsheet": "SPREADSHEETS", "link": "LINKS"}
 # Nothing in it, or the pipeline's own test files.
@@ -62,8 +64,13 @@ def final_outcomes(root: Path) -> dict[str, dict[str, Any]]:
             raise ExitError("settlement_invalid") from None
         records = {r["item_id"]: r["record_id"] for r in json.loads(raw_receipt)["resultados"]}
         for row in json.loads(raw_decisions)["decisoes"]:
+            text = row["record_markdown"]
+            placed = root / project_references.RECEIPTS / (row["item_id"] + ".json")
+            if row["motivo"] == project_references.REASON and placed.is_file():
+                text = json.loads(placed.read_bytes())["text"]
             output[row["item_id"]] = {
                 "acao": row["acao"], "motivo": row["motivo"], "confianca": row["confianca"],
+                "keep": visual_originals.marked(text),
                 "record_id": records.get(row["item_id"]), "receipt": LOTES + "/" + receipt}
     return {key: value for key, value in output.items() if key in final}
 
@@ -78,10 +85,11 @@ def destination(receipt: dict, outcome: dict | None) -> tuple[str, str] | None:
     if outcome is None:
         return None
     action, reason = outcome["acao"], outcome["motivo"]
+    leave = KEEP if outcome["keep"] else TRASH
     if reason == project_references.REASON:
-        return TRASH, reason
+        return leave, reason
     if action in {"CREATE", "UPDATE", "UNCHANGED"}:
-        return TRASH, action
+        return leave, action
     if receipt.get("supersedes") and action == "REJECT":
         return TO_REVIEW, "REJECT_AGAIN"  # read twice because it came back: a person decides
     if action == "REJECT" and reason in CLEAR_REJECTS and outcome["confianca"] >= MIN_REJECT_CONFIDENCE:
@@ -125,9 +133,11 @@ def plan(root: Path, listing: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for path, group in by_path.items():
         if len(group) != listed[path]:
             continue
-        if any(row["destination"] == TO_REVIEW for row in group):
-            for row in group:
-                row["destination"] = TO_REVIEW
+        for safer in (TO_REVIEW, KEEP):
+            if any(row["destination"] == safer for row in group):
+                for row in group:
+                    row["destination"] = safer
+                break
         output += group
     return output
 
@@ -140,8 +150,9 @@ def exit_path(row: dict) -> str:
 def review_path(row: dict) -> str:
     name = PurePosixPath(row["path"])
     tag = hashlib.sha256(row["file_id"].encode()).hexdigest()[:8]
-    folder = FOLDERS.get(row["kind"], "OTHER")
-    return f"{REVIEW}/{folder}/{name.stem[:120]}__{tag}{name.suffix}"
+    folder = (visual_originals.FOLDER if row["destination"] == KEEP
+              else REVIEW + "/" + FOLDERS.get(row["kind"], "OTHER"))
+    return f"{folder}/{name.stem[:120]}__{tag}{name.suffix}"
 
 
 def proven(root: Path, remote: Any, row: dict) -> bool:
@@ -162,7 +173,7 @@ def proven(root: Path, remote: Any, row: dict) -> bool:
 
 def write_state(shipper: Any, root: Path, row: dict, state: str) -> None:
     body = {"schema_version": 1, "state": state, **row}
-    if row["destination"] == TO_REVIEW:
+    if row["destination"] != TRASH:
         body["review_path"] = review_path(row)
     path = root / exit_path(row)
     if path.is_file():  # the file left before and came back: the earlier exit stays on record
@@ -192,11 +203,10 @@ def confirm(root: Path, remote: Any, shipper: Any, rows: list[dict]) -> int:
             time.sleep(CONFIRM_WAIT_SECONDS)
         inbox = {r["id"] for r in remote.list_sources()}
         trashed = remote.trashed_ids()
-        review = remote.review_ids()
+        seen_at = {TRASH: trashed, TO_REVIEW: remote.review_ids(), KEEP: remote.kept_ids()}
         waiting = []
         for row in rows:
-            seen = trashed if row["destination"] == TRASH else review
-            if row["file_id"] not in inbox and row["file_id"] in seen:
+            if row["file_id"] not in inbox and row["file_id"] in seen_at[row["destination"]]:
                 write_state(shipper, root, row, "DONE")
                 done += 1
             else:
@@ -208,7 +218,7 @@ def confirm(root: Path, remote: Any, shipper: Any, rows: list[dict]) -> int:
 
 
 def run(root: Path, remote: Any, shipper: Any, *, apply: bool) -> dict[str, int]:
-    report = {"exit_trash": 0, "exit_review": 0, "exit_unconfirmed": 0}
+    report = {"exit_trash": 0, "exit_review": 0, "exit_kept": 0, "exit_unconfirmed": 0}
     listing = remote.list_sources()
     present = {r["id"] for r in listing}
     if apply:
@@ -216,7 +226,7 @@ def run(root: Path, remote: Any, shipper: Any, *, apply: bool) -> dict[str, int]
         confirm(root, remote, shipper, [r for r in planned(root) if r["file_id"] not in present])
     rows = plan(root, listing)
     for row in rows:
-        report["exit_trash" if row["destination"] == TRASH else "exit_review"] += 1
+        report[{TRASH: "exit_trash", TO_REVIEW: "exit_review", KEEP: "exit_kept"}[row["destination"]]] += 1
     if not apply:
         return report
     checked: dict[tuple, bool] = {}

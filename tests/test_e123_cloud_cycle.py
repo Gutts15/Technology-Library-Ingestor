@@ -92,6 +92,9 @@ class DirRemote:
     def review_ids(self) -> set[str]:
         return self._ids(self.base / cycle.drop_exit.REVIEW)
 
+    def kept_ids(self) -> set[str]:
+        return self._ids(self.base / cycle.visual_originals.FOLDER)
+
     def _move(self, rel: str, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         (self.base / cycle.DROP / rel).rename(target)

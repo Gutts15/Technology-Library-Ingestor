@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import e2_gemini_decide as e2
+import visual_originals
 
 MAP = "99_INBOX/CURATION/PROJECT_REFERENCES.json"
 RECEIPTS = "99_INBOX/CURATION/PROJECT_REFERENCE_RECEIPTS"
@@ -93,7 +94,8 @@ class References:
     def __init__(self, root: Path, remote: Any, shipper: Any, api_key: str | None) -> None:
         self.root, self.remote, self.shipper, self.api_key = root, remote, shipper, api_key
         self.map = load_map(remote)
-        self.counts = {"refs_project": 0, "refs_books": 0, "refs_not_asked": 0}
+        self.counts = {"refs_project": 0, "refs_books": 0, "refs_not_asked": 0,
+                       "visual_marked": 0, "visual_not_asked": 0}
 
     def resume(self, item: dict) -> dict | None:
         """An item already given to a project keeps that destination and text."""
@@ -128,6 +130,7 @@ class References:
         return {}  # the library is the safe place
 
     def separate(self, items: list[dict], decisions: list[dict]) -> list[dict]:
+        decisions = visual_originals.mark(items, decisions, self.api_key, self.counts)
         notes = [d for d in decisions if d["acao"] == "CREATE"]
         if not self.map or not notes:
             return decisions

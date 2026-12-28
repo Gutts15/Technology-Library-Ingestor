@@ -25,6 +25,7 @@ import e2_gemini_decide as e2  # noqa: E402
 import media_reader  # noqa: E402
 import project_references  # noqa: E402
 import review_decisions  # noqa: E402
+import visual_originals  # noqa: E402
 from library_index_build import planned_indexes, validate_record  # noqa: E402
 from test_e123_cloud_cycle import COORD, PRIOR, DirRemote  # noqa: E402
 
@@ -72,6 +73,14 @@ class FlowCase(unittest.TestCase):
         self.drop.mkdir(parents=True)
         self.enterContext(patch.object(e2, "MIN_CALL_GAP_SECONDS", 0))
         self.enterContext(patch.object(drop_exit, "CONFIRM_WAIT_SECONDS", 0))
+        self.visual, self.visual_prompts = (False, 0.9), []
+
+        def ask_visual(prompt, key):
+            self.visual_prompts.append(json.dumps(prompt))
+            return {"items": [{"item_id": i["item_id"], "visual": self.visual[0],
+                               "confidence": self.visual[1]} for i in prompt["items"]]}
+
+        self.enterContext(patch.object(visual_originals, "ask", ask_visual))
         self.runs = 0
         self.seen: list = []        # what the reader received
         self.answers = lambda parts, count: [([*range(1, count + 1)], self.reading("Ferramenta Alfa"))]
@@ -452,6 +461,73 @@ class ReviewDecisionTests(FlowCase):
         self.assertEqual(self.run_cycle("2026-12-29")["review_unused"], 1)
         self.decide_file("b", "SEM_USO", tipo="outra")
         self.assertEqual(self.run_cycle("2026-12-30")["review_missing"], 1)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
+class VisualOriginalTests(FlowCase):
+    """Something to look at keeps its original; the rest keeps only the text."""
+
+    NAME = "Screenshot_20261227_100000_Instagram.jpg"
+
+    def setUp(self) -> None:
+        super().setUp()
+        picture(self.drop / self.NAME)
+
+    def kept(self) -> list[Path]:
+        return sorted(p for p in (self.drive.base / visual_originals.FOLDER).rglob("*") if p.is_file())
+
+    def test_visual_reference_is_kept_whole_and_the_note_links_to_it(self) -> None:
+        self.visual = (True, 0.9)
+        raw = (self.drop / self.NAME).read_bytes()
+        identity = self.drive._id(self.drop / self.NAME)
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["exit_kept"], r["exit_trash"], r["exit_unconfirmed"]), (1, 0, 0))
+        path, = self.kept()
+        self.assertEqual((path.read_bytes(), self.drive._id(path)), (raw, identity))
+        self.assertEqual((self.left(), self.trash()), ([], []))
+        note, = self.notes()
+        self.assertIn(f"/file/d/{identity}/view", note.read_text(encoding="utf-8"))
+        receipt, = self.receipts()
+        self.assertEqual((receipt["state"], receipt["destination"]), ("DONE", "KEEP"))
+        self.assertNotIn(self.NAME, self.visual_prompts[0])
+        self.assertNotIn(identity, self.visual_prompts[0])
+        self.run_cycle("2026-12-29")
+        self.assertEqual((self.kept(), len(self.visual_prompts)), ([path], 1))
+
+    def test_what_the_text_says_in_full_goes_to_the_trash(self) -> None:
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["exit_kept"], r["exit_trash"], self.kept()), (0, 1, []))
+        self.assertNotIn(visual_originals.MARK, self.notes()[0].read_text(encoding="utf-8"))
+
+    def test_doubt_or_no_answer_keeps_the_original(self) -> None:
+        self.visual = (False, 0.5)
+        self.assertEqual(self.run_cycle("2026-12-28")["exit_kept"], 1)
+
+    def test_service_failure_keeps_the_original(self) -> None:
+        with patch.object(visual_originals, "ask", side_effect=e2.DecisionError("model_server_failed")):
+            r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["exit_kept"], r["visual_not_asked"]), (1, 1))
+
+    def test_reference_of_one_project_links_to_the_same_kept_file(self) -> None:
+        self.visual = (True, 1)
+        game = "folder-of-a-game-0000001"
+        self.drive.write(project_references.MAP, json.dumps({
+            "schema_version": 1, "projects": [{"key": "P01", "folder_id": game, "about": "a game"}],
+            "books": {"folder_id": "folder-of-books-00000001"}}).encode())
+        answer = lambda prompt, key: {"destinations": [  # noqa: E731
+            {"item_id": n["item_id"], "destination": "P01", "confidence": 1} for n in prompt["notes"]]}
+        with patch.object(project_references, "ask", answer):
+            r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["refs_project"], r["exit_kept"], r["exit_unconfirmed"]), (1, 1, 0))
+        note, = (self.drive.base.parent / "projects" / game).rglob("*.md")
+        self.assertIn(self.drive._id(self.kept()[0]), note.read_text(encoding="utf-8"))
+
+    def test_interrupted_move_is_finished_by_the_next_cycle(self) -> None:
+        self.visual = (True, 1)
+        with patch.object(self.drive, "kept_ids", return_value=set()):
+            self.assertEqual(self.run_cycle("2026-12-28")["exit_unconfirmed"], 1)
+        self.run_cycle("2026-12-29")
+        self.assertEqual((self.receipts()[0]["state"], len(self.kept())), ("DONE", 1))
 
 
 class ProjectReferenceTests(FlowCase):

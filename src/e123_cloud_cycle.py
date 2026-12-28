@@ -43,6 +43,7 @@ import e3_commit_fixture
 import e3_recovery_fixture
 import project_references
 import review_decisions
+import visual_originals
 from candidate_production_coordinator import read_state, release_prewrite_abort
 from e1_lote_prepare import FILE_ROOT, LOTES
 from e1_source_extract import CLEARED_MARK, INSTAGRAM_MARK, MAX_INPUT_BYTES
@@ -139,6 +140,10 @@ class RcloneRemote:
 
     def review_ids(self) -> set[str]:
         return {r["ID"] for r in self._list(drop_exit.REVIEW)
+                if isinstance(r, dict) and isinstance(r.get("ID"), str)}
+
+    def kept_ids(self) -> set[str]:
+        return {r["ID"] for r in self._list(visual_originals.FOLDER)
                 if isinstance(r, dict) and isinstance(r.get("ID"), str)}
 
     def trash(self, relative: str) -> None:
