@@ -484,8 +484,36 @@ class ReviewDecisionTests(FlowCase):
         r = self.run_cycle("2026-12-28")
         self.assertEqual((r["review_unused"], self.trash(), self.states()), (1, ["video.mp4"], ["DONE"]))
 
+    def test_unreadable_decision_suspends_all_and_is_read_later(self) -> None:
+        self.decide_file("a", "SEM_USO")
+        self.decide_file("b", "PERGUNTAR")
+        real = self.drive.read
+        with patch.object(self.drive, "read", lambda rel: None if rel.endswith("/b.json") else real(rel)):
+            r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["review_unread"], r["review_unused"], self.states()), (1, 0, []))
+        self.assertEqual((self.run_cycle("2026-12-29")["review_asked"], self.waiting.is_file()), (1, True))
+
+    def test_unusable_newer_decision_does_not_revive_an_older_one(self) -> None:
+        self.decide_file("a", "SEM_USO")
+        self.decide_file("b", "SERVE", titulo="")
+        self.drive.write(review_decisions.DECISIONS + "/c.json", b"[" * 15000)
+        for day in ("2026-12-28", "2026-12-29"):
+            self.assertEqual((self.run_cycle(day)["review_unused"], self.waiting.is_file()), (0, True))
+        self.assertEqual(self.states(), ["INVALID"] * 2)
+
+    def test_file_changed_since_it_arrived_waits(self) -> None:
+        (self.drop / "nota.pdf").write_bytes(b"primeira versao")
+        with patch.object(drop_exit, "direct", return_value=False):
+            self.run_cycle("2026-12-28")
+        file, = (p for p in self.review() if p.name.startswith("nota"))
+        self.decide_file("a", "SEM_USO", file_id=self.drive._id(file))
+        file.write_bytes(b"segunda versao")
+        self.assertEqual((self.run_cycle("2026-12-29")["review_stale"], file.is_file()), (1, True))
+        file.write_bytes(b"primeira versao")
+        self.assertEqual((self.run_cycle("2026-12-30")["review_unused"], file.is_file()), (1, False))
+
     def test_question_invalid_or_unknown_file_touch_nothing(self) -> None:
-        self.decide_file("a", "PERGUNTAR")
+        self.decide_file("z", "PERGUNTAR")
         self.decide_file("b", "APAGAR")
         self.decide_file("c", "SERVE", extra=1)
         self.decide_file("d", "SEM_USO", file_id="id-de-outro-lugar")
@@ -722,6 +750,14 @@ class GateTests(FlowCase):
         self.assertEqual({(x["state"], x["reason"]) for x in self.receipts()}, {("DONE", drop_exit.NOT_SENT)})
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
+    def test_same_bytes_as_a_known_screenshot_change_nothing(self) -> None:
+        name = "Screenshot_20261124_093606_Instagram.jpg"
+        ff("-f", "lavfi", "-i", "color=c=black:s=1080x2400", "-frames:v", "1", str(self.drop / name))
+        shutil.copyfile(self.drop / name, self.drop / "foto.jpg")
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["exit_trash"], r["exit_not_sent"], len(self.review())), (1, 1, 1))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
     def test_other_networks_get_the_strict_cut_too(self) -> None:
         picture(self.drop / "Screenshot_20261124_093606_YouTube.jpg")
         ff("-f", "lavfi", "-i", "color=c=0x101010:s=1080x2400", "-f", "lavfi", "-i", "testsrc=s=1080x1200",
@@ -743,6 +779,13 @@ class ExpiryTests(FlowCase):
         self.assertEqual((self.run_cycle("2027-03-28")["expired"], self.trash()), (1, [self.file.name]))
         self.assertEqual(self.receipts()[0]["state"], "EXPIRED")
         self.assertEqual(self.run_cycle("2027-03-29")["expired"], 0)
+
+    def test_file_taken_out_and_put_back_is_theirs(self) -> None:
+        away = self.tmp / "fora.txt"
+        self.file.rename(away)
+        self.run_cycle("2027-12-28")
+        away.rename(self.file)
+        self.assertEqual((self.run_cycle("2027-12-29")["expired"], self.file.is_file()), (0, True))
 
     def test_file_of_someone_else_is_never_touched(self) -> None:
         other = self.file.with_name("minha.txt")
@@ -818,6 +861,16 @@ class ReviewFrameTests(FlowCase):
         self.video.unlink()
         self.assertEqual((self.run_cycle("2026-12-30")["frames_removed"], self.sheets()),
                          (1, [f"{self.file_id}__02.jpg"]))
+
+    def test_new_version_of_the_video_gets_new_pictures(self) -> None:
+        self.run_cycle("2026-12-28")
+        first = self.sheets()
+        ff("-f", "lavfi", "-i", "testsrc2=s=320x640:d=6:r=5", str(self.video))
+        raw = [(self.drive.base / review_frames.FRAMES / n).read_bytes() for n in first]
+        self.assertEqual(self.run_cycle("2026-12-29")["frames_videos"], 1)
+        self.assertNotEqual(raw, [(self.drive.base / review_frames.FRAMES / n).read_bytes() for n in first])
+        self.video.unlink()
+        self.assertEqual((self.run_cycle("2026-12-30")["frames_removed"], self.sheets()), (2, []))
 
     def test_broken_video_is_counted_and_stops_nothing(self) -> None:
         bad = self.video.with_name("a.mp4")

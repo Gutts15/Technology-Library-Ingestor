@@ -84,41 +84,47 @@ def run(remote: Any, root: Path, shipper: Any, day: str, decided: set[str]) -> d
     gone = [r for r in known.values() if r["state"] != "REMOVED" and r["file_id"] not in inside]
     there = remote.list_sources(FRAMES) if gone else []
     names = [r["path"] for r in there]
-    listed = {r["path"]: r["sha256"] for r in there if names.count(r["path"]) == 1}
+    listed = {(r["path"], r["sha256"]) for r in there}
     for row in gone:
-        mine = [s for s in row.get("sheets", []) if listed.get(s["name"]) == s["sha256"]]
+        mine = [s for s in row.get("sheets", []) if (s["name"], s["sha256"]) in listed]
         for sheet in mine:
-            remote.trash(sheet["name"], FRAMES)
-            counts["frames_removed"] += 1
+            if names.count(sheet["name"]) == 1:  # two files with one name: not ours to choose
+                remote.trash(sheet["name"], FRAMES)
+                counts["frames_removed"] += 1
         if not mine:
             note(row["file_id"], "REMOVED")
 
+    paths = [r["path"] for r in inside.values()]
     deadline = time.monotonic() + MAX_SECONDS
     for file_id, video in sorted(inside.items()):
         suffix = PurePosixPath(video["path"]).suffix.lower()
         old = known.get(file_id, {})
+        # Whatever a stopped attempt may have written stays on record until it is removed.
+        earlier = old.get("sheets", [])
+        if old.get("video_sha256") != video["sha256"]:
+            old = {}  # another version of the video: new pictures
         if (suffix not in e1_source_extract.VIDEO_SUFFIXES or video["size"] < MIN_VIDEO_BYTES or file_id in decided
+                or video["sha256"] is None or paths.count(video["path"]) != 1
                 or old.get("state") == "DONE" or old.get("days", 0) >= MAX_DAYS):
             continue
         if counts["frames_videos"] + counts["frames_failed"] >= MAX_VIDEOS or time.monotonic() >= deadline:
             counts["frames_waiting"] += 1
             continue
         days = old.get("days", 0) + (old.get("day") != day)
-        # Whatever a stopped attempt may have written stays on record until it is removed.
-        earlier = old.get("sheets", [])
+        this = {"days": days, "video_sha256": video["sha256"]}
         try:
             made = make(remote, video, suffix)
         except Exception:  # this one video only; the reason could carry private text
             counts["frames_failed"] += 1
-            note(file_id, "FAILED", days=days, sheets=earlier)
+            note(file_id, "FAILED", **this, sheets=earlier)
             continue
         rows = [{"name": f"{file_id}__{n:02d}.jpg", "sha256": hashlib.sha256(raw).hexdigest()}
                 for n, raw in enumerate(made, start=1)]
         ours = rows + [s for s in earlier if s not in rows]
-        note(file_id, "PLANNED", days=days, sheets=ours)
-        if all(put(remote, r["name"], raw, {s["sha256"] for s in ours if s["name"] == r["name"]})
+        note(file_id, "PLANNED", **this, sheets=ours)
+        if all(put(remote, r["name"], raw, {s["sha256"] for s in earlier if s["name"] == r["name"]})
                for r, raw in zip(rows, made)):
-            note(file_id, "DONE", sheets=ours)
+            note(file_id, "DONE", **this, sheets=ours)
             counts["frames_videos"] += 1
         else:
             counts["frames_failed"] += 1  # PLANNED: made again next time, under the same names
@@ -131,7 +137,7 @@ def put(remote: Any, name: str, raw: bytes, ours: set[str]) -> bool:
     there = remote.read(path)
     if there is None or (there is not False and hashlib.sha256(there).hexdigest() not in ours):
         return False
-    return there == raw or (remote.write(path, raw) and remote.read(path) == raw)
+    return remote.write(path, raw) and remote.read(path) == raw
 
 
 def make(remote: Any, video: dict, suffix: str) -> list[bytes]:
@@ -142,6 +148,9 @@ def make(remote: Any, video: dict, suffix: str) -> list[bytes]:
         source, out = Path(temp) / ("video" + suffix), Path(temp) / "out"
         out.mkdir()
         remote.download(video["path"], source, drop_exit.REVIEW)
+        with source.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != video["sha256"]:
+                raise RuntimeError("video_changed")
         if not e1_source_extract._run("review_frames.py", [str(source), "--out", str(out)], out,
                                       time.monotonic() + VIDEO_SECONDS):
             raise RuntimeError("video_undecodable")

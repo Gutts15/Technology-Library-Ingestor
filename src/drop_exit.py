@@ -134,13 +134,14 @@ def plan(root: Path, listing: list[dict[str, Any]]) -> list[dict[str, Any]]:
         path = root / e1_source_prepare.RECEIPTS / f"{sha}.json"
         if not isinstance(sha, str) or not source.get("id"):
             continue
+        if not direct(source["path"]):  # straight to the reviewer, whatever equal bytes said before
+            rows.append({"sha256": sha, "file_id": source["id"], "path": source["path"],
+                         "destination": TO_REVIEW, "reason": NOT_SENT,
+                         "kind": _kind(PurePosixPath(source["path"]).suffix.lower()),
+                         "package_id": None, "item_id": None, "record_id": None, "settlement": None})
+            continue
         receipt = json.loads(path.read_bytes()) if path.is_file() else {}
         if receipt.get("extractor_version", 1) < e1_source_prepare.EXTRACTOR_VERSION:
-            if not direct(source["path"]):  # never read, never sent: straight to the reviewer
-                rows.append({"sha256": sha, "file_id": source["id"], "path": source["path"],
-                             "destination": TO_REVIEW, "reason": NOT_SENT,
-                             "kind": _kind(PurePosixPath(source["path"]).suffix.lower()),
-                             "package_id": None, "item_id": None, "record_id": None, "settlement": None})
             continue
         envelope = json.loads((root / e1_source_prepare.FILE_ROOT / (receipt["package_id"] + ".json")).read_bytes())
         item = e1_source_prepare.item_key(envelope)
@@ -337,7 +338,9 @@ def expire(root: Path, remote: Any, shipper: Any, day: str) -> dict[str, int]:
         if not here:
             if row["state"] == "EXPIRING" and row["file_id"] in trashed:
                 note(path, row, "EXPIRED")  # an interrupted cycle had already moved it
-            continue  # a person moved it: theirs now
+            elif row["state"] == "DONE":
+                note(path, row, "LEFT")  # a person moved it: theirs now, even if it comes back
+            continue
         sha = row.get("source_sha256", row["sha256"])  # a review receipt's sha256 is the decision's
         if (len(here) != 1 or here[0]["id"] != row["file_id"] or sha is None or here[0]["sha256"] != sha
                 or not (row.get("record_id") or row.get("reason") == project_references.REASON)

@@ -13,7 +13,7 @@ REVIEW_DECISIONS and this cycle is what acts on it:
 
 The file in TO_REVIEW is never opened or sent anywhere. The newest decision about
 a file wins, even after it was applied or refused; it counts only for the file as
-it was then, so a file changed after its decision waits for a new one. Receipts are named by the decision's own SHA-256, so nothing is
+it was then, so a file changed after its decision, or since this cycle put it there, waits for a new one. Receipts are named by the decision's own SHA-256, so nothing is
 applied twice; PLANNED is written before a move and DONE after it was seen.
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ MAX_DECISIONS = 200
 FILE_ID = re.compile(r"^[A-Za-z0-9_-]{4,100}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 URL = re.compile(r"^https://[^\s@<>\"]{4,300}$")
-COUNTS = ("pending", "invalid", "asked", "missing", "stale", "to_note", "saved", "not_saved", "unused", "unconfirmed")
+COUNTS = ("pending", "invalid", "asked", "missing", "stale", "unread", "to_note", "saved", "not_saved", "unused", "unconfirmed")
 
 
 def text(value: Any, low: int, high: int) -> str | None:
@@ -51,7 +51,7 @@ def parse(raw: Any) -> dict[str, Any] | None:
     """A valid decision, or None. Anything unexpected is invalid, never guessed."""
     try:
         row = json.loads(raw.decode("utf-8")) if isinstance(raw, bytes) and len(raw) <= MAX_DECISION_BYTES else None
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if (not isinstance(row, dict) or type(row.get("schema_version")) is not int
             or (row["schema_version"], set(row)) not in ((1, KEYS), (2, KEYS | {VISUAL}))
@@ -73,6 +73,28 @@ def parse(raw: Any) -> dict[str, Any] | None:
     if len(encode(reading)) > MAX_PLAIN_TEXT_BYTES:
         return None
     return {"file_id": row["file_id"], "decisao": "SERVE", "reading": reading, "visual": row.get(VISUAL, False)}
+
+
+def about(raw: bytes, path: str) -> str | None:
+    """The file an unusable decision talks about, so that an older one does not act instead."""
+    try:
+        named = json.loads(raw)["file_id"]
+        if isinstance(named, str) and FILE_ID.fullmatch(named):
+            return named
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    named = path.rsplit("/", 1)[-1].partition("__")[0]
+    return named if FILE_ID.fullmatch(named) else None
+
+
+def arrived(root: Path) -> dict[str, str]:
+    """Bytes of the files this cycle itself put in TO_REVIEW."""
+    rows = [json.loads(p.read_bytes()) for p in (root / drop_exit.EXITS).glob("*.json")]
+    return {r["file_id"]: r["sha256"] for r in rows if r["destination"] == drop_exit.TO_REVIEW}
+
+
+def changed(file: dict, decision: dict, before: dict[str, str]) -> bool:
+    return file["mtime"] > decision["mtime"] or before.get(file["id"], file["sha256"]) != file["sha256"]
 
 
 def receipt(root: Path, sha: str) -> dict[str, Any]:
@@ -106,20 +128,25 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
             counts["review_invalid"] += 1
             continue
         known = receipt(root, sha)
-        if known.get("state") == "INVALID":
-            continue
-        if known.get("state") not in {None, "PLANNED"}:  # applied already: older ones do not come back
+        if known.get("state") not in {None, "PLANNED"}:  # applied or unusable: older ones do not come back
             newest.pop(known.get("file_id"), None)
             continue
-        found = parse(remote.read(DECISIONS + "/" + row["path"]) if row["size"] <= MAX_DECISION_BYTES else None)
+        raw = remote.read(DECISIONS + "/" + row["path"]) if row["size"] <= MAX_DECISION_BYTES else b""
+        if not isinstance(raw, bytes):
+            # It may be the newest word about any of the files: decide nothing now.
+            counts["review_unread"] += 1
+            return [], counts
+        found = parse(raw)
         if found is None:
             counts["review_invalid"] += 1
-            note(shipper, root, sha, "INVALID")
+            named = about(raw, row["path"])
+            newest.pop(named, None)
+            note(shipper, root, sha, "INVALID", file_id=named)
             continue
         newest[found["file_id"]] = {**found, "sha": sha, "mtime": row["mtime"]}
     if not newest:
         return [], counts
-    files, rows = waiting(remote), []
+    files, rows, before = waiting(remote), [], arrived(root)
     for file_id, found in newest.items():
         if receipt(root, found["sha"]).get("state") == "PLANNED":
             rows.append(found)  # an interrupted cycle: apply() finishes it
@@ -127,7 +154,7 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
             counts["review_asked"] += 1
         elif file_id not in files:
             counts["review_missing"] += 1
-        elif files[file_id]["mtime"] > found["mtime"]:
+        elif changed(files[file_id], found, before):
             counts["review_stale"] += 1
         else:
             rows.append(found)
@@ -160,12 +187,13 @@ def apply(root: Path, remote: Any, shipper: Any, rows: list[dict], counts: dict[
     if not rows:
         return
     outcomes, files, moved = drop_exit.final_outcomes(root), waiting(remote), []
+    before = arrived(root)
     for row in rows:
         file, sha = files.get(row["file_id"]), row["sha"]
         if file is None:  # moved by a cycle that stopped before its receipt
             moved.append((row, receipt(root, sha)))
             continue
-        if file["mtime"] > row["mtime"]:
+        if changed(file, row, before):
             counts["review_stale"] += 1
             continue
         if row["decisao"] == "SEM_USO":
