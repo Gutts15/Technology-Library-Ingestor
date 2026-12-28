@@ -89,7 +89,7 @@ def strip_local(root: Path) -> None:
             path.write_bytes(plain)
 
 
-def project_lines(root: Path, link: str, remote: Any = None) -> list[str]:
+def project_lines(root: Path, link: str, remote: Any = None, lowered: Any = ()) -> list[str]:
     lines = []
     for path in (root / RECEIPTS).glob("*.json"):
         try:
@@ -99,7 +99,7 @@ def project_lines(root: Path, link: str, remote: Any = None) -> list[str]:
             title = re.search(r"(?m)^# (.+)$", row["text"])
             name = title[1].strip() if title else row["path"].rsplit("/", 1)[-1]
             # The state comes from the receipt: the text may quote anything it was read from.
-            state = signed(row.get("validado_por"))
+            state = AUTOMATIC if path.stem in lowered else signed(row.get("validado_por"))
             if state != AUTOMATIC and remote is not None:
                 there = seen_there(remote, row["folder_id"], row["path"])
                 if there != row["text"].encode("utf-8"):
@@ -111,29 +111,30 @@ def project_lines(root: Path, link: str, remote: Any = None) -> list[str]:
     return sorted(lines, key=str.casefold)
 
 
-def with_layer(root: Path, path: Path, link: str = "{id}", remote: Any = None) -> bytes:
+def with_layer(root: Path, path: Path, link: str = "{id}", remote: Any = None, lowered: Any = ()) -> bytes:
     relative = path.relative_to(root).as_posix()
     lines = []
     for line in without_layer(path.read_bytes()).decode("utf-8").split("\n"):
         entry = parse_link_entry(line, relative.rsplit("/", 1)[0])
         note = root / entry[3] if entry else None
         if note is not None and note.is_file():
-            line += " - " + note_state(note.read_text(encoding="utf-8"))
+            text = note.read_text(encoding="utf-8")
+            line += " - " + (AUTOMATIC if header(text).get("record_id") in lowered else note_state(text))
         lines.append(line)
     text = "\n".join(lines)
-    notes = project_lines(root, link, remote) if relative == MASTER else []
+    notes = project_lines(root, link, remote, lowered) if relative == MASTER else []
     if notes:
         text += PROJECT_NOTES + "\n" + "\n".join(notes) + "\n"
     return text.encode("utf-8")
 
 
-def publish(root: Path, remote: Any, shipper: Any) -> int:
-    """Puts the layer on Drive, only where Drive differs."""
+def publish(root: Path, remote: Any, shipper: Any, lowered: Any = ()) -> int:
+    """Puts the layer on Drive, only where Drive differs. Lowered notes are shown as automatic."""
     there = {r["path"]: r["sha256"] for r in remote.list_sources(LIBRARY)}
     link = load_link(remote, "folder_link")  # kept with the private map, never in the code
     changed = 0
     for path in indexes(root):
-        raw = with_layer(root, path, link, remote)
+        raw = with_layer(root, path, link, remote, lowered)
         if there.get(path.relative_to(root / LIBRARY).as_posix()) != hashlib.sha256(raw).hexdigest():
             shipper.sync_write(path, raw)
             changed += 1

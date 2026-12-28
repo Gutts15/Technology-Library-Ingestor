@@ -140,8 +140,8 @@ def project_text(old: str, choice: dict, day: str) -> str | None:
 
 class Reviews:
     def __init__(self, root: Path, remote: Any, shipper: Any, references: Any, day: str,
-                 show: Any = lambda: None) -> None:
-        self.show = show  # puts the state of the notes in the indexes
+                 lower: Any = lambda note_ids: True) -> None:
+        self.lower = lower  # shows notes as automatic in the indexes; True when Drive has it
         self.root, self.remote, self.shipper, self.references, self.day = root, remote, shipper, references, day
         self.counts = {"notes_" + key: 0 for key in COUNTS}
         self.paths: dict[str, str] = {}
@@ -237,8 +237,6 @@ class Reviews:
             return None
         if row is None:
             self.shipper.sync_write(self.root / path, new)
-            if note_state.note_state(old.decode("utf-8")).startswith(note_state.VALIDATED):
-                self.show()  # the index must not go on giving André's word to the new text
         else:
             row = {**row, "text": text, "replaces": sha256(old), "state": "PLANNED",
                    "validado_por": f"Claude ({day})",
@@ -293,6 +291,11 @@ class Reviews:
                 self.counts["notes_unread"] += 1  # it may be the newest word: decide nothing now
                 return self.counts
             found.append((row["sha256"], parse(raw), row["mtime"]))
+        about = {choice["nota_id"] for _, choice, _ in found if choice is not None}
+        if about and not self.lower(about):
+            # The indexes could go on giving André's word to a new text: nothing is written now.
+            self.counts["notes_unconfirmed"] += len(about)
+            return self.counts
         self.there = {r["path"]: r for r in self.remote.list_sources(note_state.LIBRARY)}
         seen: set[str] = set()
         pending: set[str] = set()

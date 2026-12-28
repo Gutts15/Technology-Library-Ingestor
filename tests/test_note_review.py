@@ -192,6 +192,36 @@ class NoteReviewTests(FlowCase):
         self.assertIn("- conferida pelo Claude\n", master.read_text(encoding="utf-8"))
         self.assertEqual(self.cycle(), {})
 
+    def validated_in_index(self) -> Path:
+        self.path.write_bytes(self.path.read_bytes().replace(
+            b"TITLE: Prior Tool\n", "TITLE: Prior Tool\nvalidado_por: André\n".encode()))
+        self.cycle()
+        master = self.drive.base / note_state.MASTER
+        self.assertIn("- validada por André\n", master.read_text(encoding="utf-8"))
+        self.decide_note(choice="CORRIGIR", text=NEW)
+        return master
+
+    def test_note_waits_while_the_index_cannot_drop_the_word_of_andre(self) -> None:
+        master, before = self.validated_in_index(), self.text()
+        with patch.object(note_state, "publish", side_effect=cycle.CycleError("silent")):
+            self.assertEqual((self.cycle(), self.states()), ({"unconfirmed": 1}, []))
+        self.assertEqual(self.text(), before)
+        self.assertEqual(self.cycle(), {"corrected": 1})
+        self.assertIn("- conferida pelo Claude\n", master.read_text(encoding="utf-8"))
+
+    def test_index_never_gives_the_word_of_andre_to_a_new_text(self) -> None:
+        master, real = self.validated_in_index(), note_state.publish
+
+        def only_before(root, remote, shipper, lowered=()):
+            if not lowered:  # Drive stops answering right after the correction
+                raise cycle.CycleError("silent")
+            return real(root, remote, shipper, lowered)
+        with patch.object(note_state, "publish", only_before):
+            self.assertEqual(self.cycle(), {"corrected": 1})
+        self.assertNotIn("validada por André", master.read_text(encoding="utf-8"))
+        self.cycle()
+        self.assertIn("- conferida pelo Claude\n", master.read_text(encoding="utf-8"))
+
     def test_interrupted_write_is_finished(self) -> None:
         self.decide_note(choice="CORRIGIR", text=NEW)
         real = self.drive.write
@@ -246,6 +276,22 @@ class ProjectNoteReviewTests(NoteReviewTests):
         self.assertIn("`Referências/Alfa.md` - conferida pelo Claude\n",
                       (self.drive.base / note_state.MASTER).read_text(encoding="utf-8"))
         self.assertEqual(self.cycle(), {})
+
+    def test_index_never_gives_the_word_of_andre_to_a_new_project_text(self) -> None:
+        path = self.drive.base / project_references.RECEIPTS / f"{self.ITEM}.json"
+        path.write_bytes(json.dumps({**json.loads(path.read_bytes()), "validado_por": "André"}).encode())
+        self.cycle()
+        master, real = self.drive.base / note_state.MASTER, note_state.publish
+        self.assertIn("`Referências/Alfa.md` - validada por André\n", master.read_text(encoding="utf-8"))
+        self.ask()
+
+        def only_before(root, remote, shipper, lowered=()):
+            if not lowered:
+                raise cycle.CycleError("silent")
+            return real(root, remote, shipper, lowered)
+        with patch.object(note_state, "publish", only_before):
+            self.assertEqual(self.cycle(), {"corrected": 1})
+        self.assertNotIn("validada por André", master.read_text(encoding="utf-8"))
 
     def test_project_note_checked(self) -> None:
         self.ask(choice="CONFERIDA", text=None)
