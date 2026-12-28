@@ -120,6 +120,23 @@ class BackupTests(unittest.TestCase):
         self.assertIn(kept("Outro nome", path="Nota"), self.copy())
         self.assertNotIn(kept("Nota"), self.copy())
 
+    def test_note_edited_before_the_first_copy_is_told_by_the_id_in_its_name(self) -> None:
+        self.receipt("4f324939d5d4", "P08", "Referências/Alfa (4f324939).md")
+        self.drive.projects = {("folder", "Referências/Alfa (4f324939).md"): b"# Texto do dono\n",
+                               ("folder", "Referências/Meu (00000000).md"): b"# private\n"}
+        counts = backup.backup(self.drive, self.repository, "2026-12-28")
+        self.assertEqual((counts["projects"], counts["foreign"]), (1, 1))
+        self.assertIn(kept("Alfa (4f324939)"), self.copy())
+
+    def test_note_that_left_and_came_back_edited_and_big_is_copied(self) -> None:
+        note = ("folder", "Referências/Nota.md")
+        backup.backup(self.drive, self.repository, "2026-12-28")
+        del self.drive.projects[note]
+        self.assertEqual(backup.backup(self.drive, self.repository, "2027-01-04")["projects"], 0)
+        self.drive.projects[note] = b"x" * (backup.MAX_FILE_BYTES + 1)
+        self.assertEqual(backup.backup(self.drive, self.repository, "2027-01-11")["projects"], 1)
+        self.assertIn(kept("Nota"), self.copy())
+
     def test_file_put_in_the_place_of_a_note_is_not_the_note(self) -> None:
         backup.backup(self.drive, self.repository, "2026-12-28")
         self.drive.projects[("folder", "Referências/Nota.md")] = b"# private\n"

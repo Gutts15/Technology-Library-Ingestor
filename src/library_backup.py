@@ -35,6 +35,7 @@ OWN = {".gitattributes": b"* -text\n", "LEIA-ME.md": (
 # The section the cycle writes at the end of each note of a project folder.
 OWN_NOTE = re.compile(r"(?m)^## ORIGEM[ \t]*$(?:\n(?!#).*)*\n- Nota criada pelo ciclo da Technology Library\.")
 COPIED = re.compile(r"^" + PROJECT_FOLDER + r"/.* \[([0-9a-f]{12})\]\.md$")
+NAMED = re.compile(r"\(([0-9a-f]{8})\)")  # "Alfa (4f324939).md"
 MAX_FILES, MAX_FILE_BYTES = 5000, 1024 * 1024
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # Published by GitHub at https://api.github.com/meta
@@ -98,9 +99,9 @@ def library_notes(remote: Any) -> dict[str, bytes]:
     return out
 
 
-def project_folders(remote: Any) -> dict[str, str]:
-    """Drive folder -> neutral key, for the folders where the cycle has put notes."""
-    folders = {}
+def project_folders(remote: Any) -> tuple[dict[str, str], set[str]]:
+    """Drive folder -> neutral key, where the cycle has put notes, and the short IDs in their names."""
+    folders, short = {}, set()
     for row in remote.list_sources(RECEIPTS):
         raw = remote.read(f"{RECEIPTS}/{row['path']}")
         if not isinstance(raw, bytes):
@@ -111,9 +112,10 @@ def project_folders(remote: Any) -> dict[str, str]:
             if (note["state"] == "DONE" and KEY.fullmatch(note["key"]) and len(parts) == 2
                     and parts[0] == PROJECT_FOLDER and parts[1].endswith(".md")):
                 folders[note["folder_id"]] = note["key"]
+                short.add(row["path"][:8])
         except (ValueError, KeyError, TypeError, AttributeError):
             raise BackupError("receipt_invalid") from None
-    return folders
+    return folders, short
 
 
 def code(file_id: str) -> str:
@@ -124,15 +126,18 @@ def code(file_id: str) -> str:
 def project_notes(remote: Any, known: set[str]) -> tuple[dict[str, bytes], int]:
     """The cycle's own notes, also when renamed, and how many other .md files were left out.
 
-    A file that is in the copy already is a note, even if its ORIGEM section was edited away.
+    A note is told by its ORIGEM section, by the ID the cycle puts in its name, or by having
+    been copied before: whatever the owner edits in it, it goes on being copied.
     """
     out, foreign = {}, 0
-    for folder, key in project_folders(remote).items():
+    folders, short = project_folders(remote)
+    for folder, key in folders.items():
         rows = remote.project_list(folder)
         if rows is None:
             raise BackupError("project_folder_silent")
         for row in rows:
-            if row["size"] > MAX_FILE_BYTES:  # the cycle never writes one so big
+            note = code(row["id"]) in known or ((m := NAMED.search(row["name"])) is not None and m[1] in short)
+            if not note and row["size"] > MAX_FILE_BYTES:  # the cycle never writes one so big
                 foreign += 1
                 continue
             raw = remote.by_id(row["id"])
@@ -140,7 +145,7 @@ def project_notes(remote: Any, known: set[str]) -> tuple[dict[str, bytes], int]:
                     row["sha256"] and hashlib.sha256(raw).hexdigest() != row["sha256"]):
                 raise BackupError("project_note_not_read")
             text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
-            if code(row["id"]) not in known and not OWN_NOTE.search(text):
+            if not note and not OWN_NOTE.search(text):
                 foreign += 1
                 continue
             # Named by the file's own ID on Drive: two notes never share a name.
@@ -169,6 +174,12 @@ class Repository:
     def names(self, folder: Path) -> list[str]:
         return [n for n in self.git("ls-files", "-z", cwd=folder).decode("utf-8").split("\0") if n]
 
+    def ever(self, folder: Path) -> list[str]:
+        """Every name the copy ever had."""
+        if not self.names(folder):
+            return []  # a new repository has no history to ask for
+        return self.git("log", "-z", "--name-only", "--format=", cwd=folder).decode("utf-8").split("\0")
+
     def store(self, folder: Path, files: dict[str, bytes], day: str) -> bool:
         for name in self.names(folder):
             if name not in files:
@@ -194,7 +205,7 @@ def backup(remote: Any, repository: Repository, day: str) -> dict[str, int]:
     with tempfile.TemporaryDirectory(prefix="tl-backup-") as temp:
         work = Path(temp) / "work"
         repository.clone(work)
-        known = {m[1] for n in repository.names(work) if (m := COPIED.search(n))}
+        known = {m[1] for n in repository.ever(work) if (m := COPIED.search(n))}
         library, (projects, foreign) = library_notes(remote), project_notes(remote, known)
         files = {**OWN, **library, **projects}
         changed = repository.store(work, files, day)
