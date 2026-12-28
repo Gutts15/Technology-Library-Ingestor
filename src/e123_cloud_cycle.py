@@ -41,6 +41,7 @@ import e1_lote_prepare
 import e1_source_prepare
 import e3_commit_fixture
 import e3_recovery_fixture
+import review_decisions
 from candidate_production_coordinator import read_state, release_prewrite_abort
 from e1_lote_prepare import FILE_ROOT, LOTES
 from e1_source_extract import CLEARED_MARK, INSTAGRAM_MARK, MAX_INPUT_BYTES
@@ -60,6 +61,7 @@ MIRROR_FILTER = [
     "+ /99_INBOX/CANDIDATES/PRODUCTION_RECOVERY/**",
     "+ /" + e1_source_prepare.ATTEMPTS + "/**",
     "+ /" + drop_exit.EXITS + "/**",
+    "+ /" + review_decisions.RECEIPTS + "/**",
     "+ /99_INBOX/READY_FOR_ANALYSIS/*/evidence-summary.json",
     "- **",
 ]
@@ -146,8 +148,26 @@ class RcloneRemote:
         self._run(["moveto", self.base + DROP + "/" + relative, self.base + destination,
                    "--ignore-existing", "--stats", "0"], timeout=300)
 
-    def list_sources(self) -> list[dict[str, Any]]:
-        rows = self._list(DROP, "--hash", "--hash-type", "sha256")
+    def list_review(self) -> list[dict[str, Any]]:
+        return [{"id": r["ID"], "path": r["Path"]} for r in self._list(drop_exit.REVIEW)
+                if isinstance(r, dict) and isinstance(r.get("ID"), str) and isinstance(r.get("Path"), str)]
+
+    def review_trashed_ids(self) -> set[str]:
+        return {r["ID"] for r in self._list(drop_exit.REVIEW, "--drive-trashed-only")
+                if isinstance(r, dict) and isinstance(r.get("ID"), str)}
+
+    def review_trash(self, relative: str) -> None:
+        self._run(["deletefile", self.base + drop_exit.REVIEW + "/" + relative, "--drive-use-trash=true"])
+
+    def review_move(self, relative: str, destination: str) -> None:
+        self._run(["moveto", self.base + drop_exit.REVIEW + "/" + relative, self.base + destination,
+                   "--ignore-existing", "--stats", "0"], timeout=300)
+
+    def list_decisions(self) -> list[dict[str, Any]]:
+        return self.list_sources(review_decisions.DECISIONS)
+
+    def list_sources(self, folder: str = DROP) -> list[dict[str, Any]]:
+        rows = self._list(folder, "--hash", "--hash-type", "sha256")
         out = []
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("Path"), str):
@@ -459,6 +479,12 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
     with shipper.install():
         report["recovery"] = recover_first(root, coordinator)
 
+        # Reviewer's texts join the next lot; the files themselves are never opened.
+        reviewed: list[dict] = []
+        if exits == "apply":
+            reviewed, counts = review_decisions.intake(root, remote, shipper, day)
+            report.update(counts)
+
         # E1: bounded new sources, downloaded read-only outside the mirror.
         chosen, stats = select_sources(remote, _known_sources(root),
                                        None if reader is not None else e1_source_prepare.MAX_SOURCES)
@@ -509,6 +535,9 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
         report["e3"] = outcomes
         if exits != "off":
             report.update(drop_exit.run(root, remote, shipper, apply=exits == "apply"))
+            if exits == "apply":
+                review_decisions.apply(root, remote, shipper, reviewed, counts)
+                report.update(counts)
     report["remote_writes"] = shipper.writes
     return report
 

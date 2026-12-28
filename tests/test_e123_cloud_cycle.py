@@ -51,8 +51,29 @@ class DirRemote:
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(f, root / rel)
 
-    def list_sources(self):
-        drop = self.base / cycle.DROP
+    def list_review(self):
+        base = self.base / cycle.drop_exit.REVIEW
+        return [{"id": self._id(f), "path": f.relative_to(base).as_posix()}
+                for f in sorted(base.rglob("*")) if f.is_file()]
+
+    def review_trashed_ids(self) -> set[str]:
+        return self.trashed_ids()
+
+    def review_trash(self, rel: str) -> None:
+        target = self.base / ".trash" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        (self.base / cycle.drop_exit.REVIEW / rel).rename(target)
+
+    def review_move(self, rel: str, destination: str) -> None:
+        target = self.base / destination
+        target.parent.mkdir(parents=True, exist_ok=True)
+        (self.base / cycle.drop_exit.REVIEW / rel).rename(target)
+
+    def list_decisions(self):
+        return self.list_sources(cycle.review_decisions.DECISIONS)
+
+    def list_sources(self, folder=cycle.DROP):
+        drop = self.base / folder
         return [{"path": f.relative_to(drop).as_posix(), "size": f.stat().st_size,
                  "sha256": hashlib.sha256(f.read_bytes()).hexdigest(), "mtime": f.name,
                  "id": self._id(f)}

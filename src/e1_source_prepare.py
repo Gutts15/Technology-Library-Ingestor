@@ -20,7 +20,7 @@ from pathlib import Path
 from e1_lote_prepare import FILE_ROOT, MAX_INDEX_ITEMS, Storage, encode, past_state, prepare, validate_index
 from e1_source_extract import (
     EXTRACTOR_VERSION, MAX_INPUT_BYTES, ExtractedSource, ExtractionError, extract_file,
-    extract_group, held_package, rebind)
+    extract_group, held_package, reading_package, rebind)
 from e3_recovery_fixture import sync_write
 from ready_evidence_bridge import build_index
 
@@ -233,6 +233,18 @@ def read_group(root: Path, group: list[Path], day: str, reader, origins: dict[st
                 store_package(root, package, known, stats, origins)
         rebuild(root)
     return stats
+
+
+def store_reading(root: Path, sha: str, reading: dict, day: str, origin: dict) -> None:
+    """Store a text that needs no reader; `sha` identifies the text, not a media file."""
+    root = _open_mirror(root, day)
+    with target(root, '99_INBOX/CURATION/.e1-local-source.lock').open('a+b') as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _, known = rebuild(root)
+        with tempfile.TemporaryDirectory(prefix='tl-e1-text-') as temp:
+            store_package(root, reading_package(sha, reading, Path(temp)), known,
+                          {'extracted': 0, 'held': 0}, {sha: origin})
+        rebuild(root)
 
 
 def record_failure(root: Path, sha: str, code: str, day: str) -> int:

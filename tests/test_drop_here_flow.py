@@ -23,6 +23,7 @@ import e1_source_extract  # noqa: E402
 import e123_cloud_cycle as cycle  # noqa: E402
 import e2_gemini_decide as e2  # noqa: E402
 import media_reader  # noqa: E402
+import review_decisions  # noqa: E402
 from library_index_build import planned_indexes, validate_record  # noqa: E402
 from test_e123_cloud_cycle import COORD, PRIOR, DirRemote  # noqa: E402
 
@@ -52,8 +53,7 @@ def create(item, title, quote, route=CREATE_ROUTE, record_type="SOURCE"):
                     claims=[{"text": "Fato do post", "evidence_quote": quote}])
 
 
-@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
-class DropHereFlowTests(unittest.TestCase):
+class FlowCase(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -107,6 +107,9 @@ class DropHereFlowTests(unittest.TestCase):
     def receipts(self) -> list[dict]:
         return [json.loads(p.read_bytes()) for p in (self.drive.base / drop_exit.EXITS).glob("*.json")]
 
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
+class DropHereFlowTests(FlowCase):
     def test_carousel_is_read_together_becomes_one_note_and_leaves(self) -> None:
         for second in (6, 12, 18):
             picture(self.drop / f"Screenshot_20261124_0936{second:02d}_Instagram.jpg", str(second // 6))
@@ -373,6 +376,81 @@ class DropHereFlowTests(unittest.TestCase):
         self.run_cycle("2026-12-28")
         self.assertNotIn("nome-secreto", prompts[0])
         self.assertIn(b"nome-secreto.txt", self.notes()[0].read_bytes())
+
+
+class ReviewDecisionTests(FlowCase):
+    """What the reviewer wrote about a waiting file is applied once by the cycle."""
+
+    TEXT = "Ferramenta Alfa faz agentes de IA em Python e mostra cada passo na tela."
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.waiting = self.drive.base / drop_exit.REVIEW / "VIDEOS/video.mp4"
+        self.waiting.parent.mkdir(parents=True)
+        self.waiting.write_bytes(b"conteudo que ninguem pode abrir")
+        self.file_id = self.drive._id(self.waiting)
+
+    def decide_file(self, name: str, choice: str, **fields) -> None:
+        body = {"schema_version": 1, "file_id": self.file_id, "decisao": choice, "titulo": "Ferramenta Alfa",
+                "descricao": self.TEXT, "tipo": "ferramenta", "fonte_publica": "https://example.com/alfa", **fields}
+        self.drive.write(f"{review_decisions.DECISIONS}/{name}.json", json.dumps(body).encode())
+
+    def states(self) -> list[str]:
+        return sorted(json.loads(p.read_bytes())["state"]
+                      for p in (self.drive.base / review_decisions.RECEIPTS).glob("*.json"))
+
+    def test_useful_becomes_a_note_from_the_text_and_leaves_once(self) -> None:
+        self.decide_file("a", "SERVE")
+        prompts, good = [], self.decide
+
+        def ask(item):
+            prompts.append(json.dumps(e2.build_prompt(item)))
+            return good(item)
+
+        self.decide = ask
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["records_created"], r["review_saved"], r["review_unconfirmed"]), (1, 1, 0))
+        self.assertEqual((self.review(), self.trash(), self.states(), self.seen), ([], ["video.mp4"], ["DONE"], []))
+        self.assertIn(b"video.mp4", self.notes()[0].read_bytes())
+        self.assertNotIn("video.mp4", prompts[0])
+        self.assertNotIn("ninguem pode abrir", prompts[0])
+        r = self.run_cycle("2026-12-29")
+        self.assertEqual((r["records_created"], r["review_saved"], r["review_pending"]), (0, 0, 0))
+
+    def test_useless_moves_aside_and_is_never_trashed(self) -> None:
+        self.decide_file("a", "SEM_USO", titulo="", descricao="", tipo="", fonte_publica=None)
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["review_unused"], self.trash(), self.states()), (1, [], ["DONE"]))
+        self.assertTrue((self.drive.base / drop_exit.REVIEW / "Sem uso/VIDEOS/video.mp4").is_file())
+
+    def test_question_invalid_or_unknown_file_touch_nothing(self) -> None:
+        self.decide_file("a", "PERGUNTAR")
+        self.decide_file("b", "APAGAR")
+        self.decide_file("c", "SERVE", extra=1)
+        self.decide_file("d", "SEM_USO", file_id="id-de-outro-lugar")
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["review_asked"], r["review_invalid"], r["review_missing"]), (1, 2, 1))
+        self.assertEqual((self.waiting.is_file(), self.trash(), self.states()), (True, [], ["INVALID"] * 2))
+
+    def test_newest_decision_wins(self) -> None:
+        self.decide_file("a", "SEM_USO")
+        self.decide_file("b", "PERGUNTAR")  # the fake Drive orders by name
+        self.assertEqual((self.run_cycle("2026-12-28")["review_unused"], self.waiting.is_file()), (0, True))
+
+    def test_note_refused_by_the_normal_path_keeps_the_file(self) -> None:
+        self.decide_file("a", "SERVE")
+        self.decide = lambda item: decision(item, "REJECT", "IRRELEVANT")
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["review_not_saved"], self.waiting.is_file(), self.states()), (1, True, ["NOT_SAVED"]))
+
+    def test_interrupted_move_is_finished_next_time(self) -> None:
+        self.decide_file("a", "SEM_USO")
+        with patch.object(self.drive, "review_move"):
+            self.assertEqual(self.run_cycle("2026-12-28")["review_unconfirmed"], 1)
+        self.assertEqual((self.waiting.is_file(), self.states()), (True, ["PLANNED"]))
+        self.assertEqual(self.run_cycle("2026-12-29")["review_unused"], 1)
+        self.decide_file("b", "SEM_USO", tipo="outra")
+        self.assertEqual(self.run_cycle("2026-12-30")["review_missing"], 1)
 
 
 class ReaderAnswerTests(unittest.TestCase):
