@@ -41,6 +41,7 @@ import e1_lote_prepare
 import e1_source_prepare
 import e3_commit_fixture
 import e3_recovery_fixture
+import project_references
 import review_decisions
 from candidate_production_coordinator import read_state, release_prewrite_abort
 from e1_lote_prepare import FILE_ROOT, LOTES
@@ -62,6 +63,7 @@ MIRROR_FILTER = [
     "+ /" + e1_source_prepare.ATTEMPTS + "/**",
     "+ /" + drop_exit.EXITS + "/**",
     "+ /" + review_decisions.RECEIPTS + "/**",
+    "+ /" + project_references.RECEIPTS + "/**",
     "+ /99_INBOX/READY_FOR_ANALYSIS/*/evidence-summary.json",
     "- **",
 ]
@@ -198,6 +200,31 @@ class RcloneRemote:
 
     def write(self, relative: str, raw: bytes) -> bool:
         return self._run(["rcat", self.base + relative], raw, timeout=300).returncode == 0
+
+    # Project folders: the same connection, starting at another folder. Read one
+    # file or create one file; there is no way here to change or remove any.
+    def project_read(self, folder_id: str, relative: str) -> bytes | bool | None:
+        start = ["--drive-root-folder-id", folder_id]
+        folder, name = relative.split("/")
+        top = self._run(["lsjson", "tl:", "--dirs-only", *start])
+        if top.returncode != 0:
+            return None  # the project folder itself must answer
+        try:
+            if folder not in [r["Name"] for r in json.loads(top.stdout or b"[]")]:
+                return False
+            listed = self._run(["lsjson", "tl:" + folder, "--files-only", *start])
+            if listed.returncode != 0:
+                return None
+            if name not in [r["Name"] for r in json.loads(listed.stdout or b"[]")]:
+                return False
+        except (ValueError, KeyError, TypeError):
+            return None
+        got = self._run(["cat", "tl:" + relative, *start])
+        return got.stdout if got.returncode == 0 else None
+
+    def project_create(self, folder_id: str, relative: str, raw: bytes) -> None:
+        # The caller has just seen that the name is free; the readback decides.
+        self._run(["rcat", "tl:" + relative, "--immutable", "--drive-root-folder-id", folder_id], raw)
 
 
 class Shipper:
@@ -506,8 +533,12 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
         report["drop_remaining"] = max(0, stats["drop_unique"] - e1["extracted"] - e1["duplicates"])
 
         # E2: oldest ready lot without decisions (at most one per cycle).
+        # A new note that serves one project only goes to that project's folder.
+        references = project_references.References(root, remote, shipper, api_key) if exits == "apply" else None
         count, written = decide(DecisionStore(root), responses=responses,
-                                api_key=api_key, apply=True)
+                                api_key=api_key, apply=True, references=references)
+        if references is not None:
+            report.update(references.counts)
         report["e2_decisions"], report["e2_written"] = count, written
         import e2_gemini_decide
         report["e2_hold_codes"] = dict(e2_gemini_decide.HOLD_CODES)
@@ -620,7 +651,7 @@ def main() -> int:
         coded = type(exc).__name__ in {"SourcePreparationError", "DecisionError",
                                        "CommitFixtureError", "PreparationError",
                                        "FixtureRecoveryError", "CoordinatorFixtureError",
-                                       "ExitError"}
+                                       "ExitError", "ProjectReferenceError"}
         code = str(exc) if coded else type(exc).__name__
     else:
         _write_last_run(local_root, remote, "OK", None, report)

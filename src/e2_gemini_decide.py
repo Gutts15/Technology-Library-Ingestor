@@ -34,7 +34,8 @@ MAX_CYCLE_SECONDS = 600
 ALLOWED_ACTIONS = {"CREATE", "UPDATE", "UNCHANGED", "REJECT", "HOLD"}
 ALLOWED_TYPES = {"TECHNOLOGY", "PATTERN", "PIPELINE", "SOURCE", "RESEARCH"}
 REASON_CODES = {"DUPLICATE", "IRRELEVANT", "WEAK_EVIDENCE", "CONFLICT",
-                "UNSUPPORTED", "MODEL_UNCERTAIN", "NO_NEW_INFORMATION", "SAFETY"}
+                "UNSUPPORTED", "MODEL_UNCERTAIN", "NO_NEW_INFORMATION", "SAFETY",
+                "PROJECT_REFERENCE"}  # the last one is set by code only, never by the model
 ROUTE = re.compile(r"^(?:[0-9]{2}_[A-Z0-9_]+|SOURCES|RESEARCH)/[A-Z0-9_]+$")
 LOT_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})/(lote(?:-\d{2})?\.json)$")
 DECISION_KEYS = {"item_id", "acao", "motivo", "confianca", "record_type",
@@ -589,6 +590,8 @@ def single_decision(item: dict, reply: Any, routes: list[str], records: dict[str
     rows = reply["decisoes"]
     if not isinstance(rows, list) or len(rows) != 1:
         raise DecisionError("model_item_count_invalid")
+    if isinstance(rows[0], dict) and rows[0].get("motivo") == "PROJECT_REFERENCE":
+        raise DecisionError("nonwrite_decision_invalid")
     return validate_decision(item, finalize_record(item, rows[0], routes, records))
 
 
@@ -666,7 +669,7 @@ def paced_ask(item: dict, api_key: str, deadline: float) -> dict:
 
 def decide(store: DecisionStore, *, responses: Any | None = None,
            api_key: str | None = None, apply: bool = False,
-           max_seconds: float = MAX_CYCLE_SECONDS) -> tuple[int, int]:
+           max_seconds: float = MAX_CYCLE_SECONDS, references: Any = None) -> tuple[int, int]:
     if not 0 < max_seconds <= MAX_CYCLE_SECONDS:
         raise DecisionError("model_cycle_budget_invalid")
     selected = store.next_lote()
@@ -683,6 +686,10 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
         rehearse = bool(records)
         deadline = time.monotonic() + max_seconds
         for item in lote["itens"]:
+            placed = references.resume(item) if references is not None else None
+            if placed is not None:
+                replies.append(placed)
+                continue
             question = {**item, "library_routes": routes} if routes else item
             decision, code = None, ""
             for attempt in (0, 1):  # a refused answer gets one corrected try
@@ -716,6 +723,8 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
                 decision = hold_decision(item)
                 reanalyse.append(item["item_id"])
             replies.append(decision)
+        if references is not None:
+            replies = references.separate(lote["itens"], replies)
         responses = {"decisoes": replies}
     else:
         reanalyse = []

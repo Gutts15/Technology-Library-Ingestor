@@ -105,6 +105,16 @@ class DirRemote:
     def download(self, rel: str, dest: Path) -> None:
         shutil.copyfile(self.base / cycle.DROP / rel, dest)
 
+    def project_read(self, folder_id: str, rel: str):
+        p = self.base.parent / "projects" / folder_id / rel
+        return p.read_bytes() if p.is_file() else False
+
+    def project_create(self, folder_id: str, rel: str, raw: bytes) -> None:
+        p = self.base.parent / "projects" / folder_id / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("xb") as stream:
+            stream.write(raw)
+
     def read(self, rel: str):
         p = self._p(rel)
         return p.read_bytes() if p.is_file() else False

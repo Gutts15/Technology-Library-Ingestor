@@ -23,6 +23,7 @@ import e1_source_extract  # noqa: E402
 import e123_cloud_cycle as cycle  # noqa: E402
 import e2_gemini_decide as e2  # noqa: E402
 import media_reader  # noqa: E402
+import project_references  # noqa: E402
 import review_decisions  # noqa: E402
 from library_index_build import planned_indexes, validate_record  # noqa: E402
 from test_e123_cloud_cycle import COORD, PRIOR, DirRemote  # noqa: E402
@@ -451,6 +452,82 @@ class ReviewDecisionTests(FlowCase):
         self.assertEqual(self.run_cycle("2026-12-29")["review_unused"], 1)
         self.decide_file("b", "SEM_USO", tipo="outra")
         self.assertEqual(self.run_cycle("2026-12-30")["review_missing"], 1)
+
+
+class ProjectReferenceTests(FlowCase):
+    """A note for one project lives in that project's folder, not in the library."""
+
+    GAME, BOOKS = "folder-of-a-game-0000001", "folder-of-books-00000001"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.projects = self.drive.base.parent / "projects"
+        self.drive.write(project_references.MAP, json.dumps({
+            "schema_version": 1, "projects": [{"key": "P01", "folder_id": self.GAME, "about": "a game"}],
+            "books": {"folder_id": self.BOOKS}}).encode())
+        (self.drop / "post.txt").write_text("Ferramenta Alfa faz agentes de IA e mostra cada passo.")
+        self.where, self.prompts = ("P01", 0.9), []
+
+        def ask(prompt, key):
+            self.prompts.append(json.dumps(prompt))
+            return {"destinations": [{"item_id": n["item_id"], "destination": self.where[0],
+                                      "confidence": self.where[1]} for n in prompt["notes"]]}
+
+        self.enterContext(patch.object(project_references, "ask", ask))
+
+    def files(self) -> list[Path]:
+        return sorted(p for p in self.projects.rglob("*") if p.is_file())
+
+    def test_note_of_one_project_is_only_there_and_the_file_leaves(self) -> None:
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["records_created"], r["refs_project"], r["exit_trash"], r["exit_unconfirmed"]), (0, 1, 1, 0))
+        path, = self.files()
+        self.assertEqual(path.parent, self.projects / self.GAME / "Referências")
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# Alfa para agentes") and "post.txt" in text)
+        self.assertEqual((self.notes(), self.left()), ([], []))
+        self.assertNotIn(self.GAME, self.prompts[0])
+        self.assertNotIn("post.txt", self.prompts[0])
+        self.run_cycle("2026-12-29")
+        self.assertEqual((self.files(), len(self.prompts)), ([path], 1))
+
+    def test_book_becomes_a_suggestion_in_its_own_file(self) -> None:
+        self.where = ("BOOKS", 1)
+        self.assertEqual(self.run_cycle("2026-12-28")["refs_books"], 1)
+        self.assertEqual(self.files()[0].parent, self.projects / self.BOOKS / "Sugestões")
+
+    def test_general_doubtful_or_unknown_destination_stays_in_the_library(self) -> None:
+        for day, where in ((28, ("LIBRARY", 1)), (29, ("P01", 0.5)), (30, ("P77", 1))):
+            self.where = where
+            (self.drop / f"post{day}.txt").write_text(f"Ferramenta Alfa faz agentes de IA, parte {day}.")
+            self.decide = lambda item, day=day: create(item, f"Alfa {day}", "Ferramenta Alfa faz agentes")
+            (self.drop / "post.txt").unlink(missing_ok=True)
+            self.assertEqual(self.run_cycle(f"2026-12-{day}")["records_created"], 1)
+        self.assertEqual(self.files(), [])
+
+    def test_no_answer_keeps_the_note_in_the_library(self) -> None:
+        with patch.object(project_references, "ask", side_effect=e2.DecisionError("model_server_failed")):
+            r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["records_created"], r["refs_not_asked"]), (1, 1))
+
+    def test_unconfirmed_write_stops_and_the_next_cycle_finishes_the_same_note(self) -> None:
+        with patch.object(self.drive, "project_create"), self.assertRaises(project_references.ProjectReferenceError):
+            self.run_cycle("2026-12-28")
+        self.assertEqual((self.left(), self.files()), (["post.txt"], []))
+        self.where = ("LIBRARY", 1)  # a new answer cannot send it elsewhere
+        r = self.run_cycle("2026-12-29")
+        self.assertEqual((r["refs_project"], r["records_created"], len(self.files()), self.left()), (1, 0, 1, []))
+
+    def test_a_file_with_the_same_name_is_never_touched(self) -> None:
+        with patch.object(self.drive, "project_read", return_value=b"outro"), \
+                self.assertRaises(project_references.ProjectReferenceError):
+            self.run_cycle("2026-12-28")
+        self.assertEqual((self.files(), self.left()), ([], ["post.txt"]))
+
+    def test_file_stays_in_the_inbox_until_the_project_copy_is_proven(self) -> None:
+        with patch.object(project_references, "proven", return_value=False):
+            self.assertEqual(self.run_cycle("2026-12-28")["exit_unconfirmed"], 1)
+        self.assertEqual(self.left(), ["post.txt"])
 
 
 class ReaderAnswerTests(unittest.TestCase):

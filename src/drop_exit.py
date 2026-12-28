@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import e1_source_prepare
+import project_references
 from e1_lote_prepare import LOTES, Storage, past_state
 from e3_lote_state import LotStateError, related_paths, verify_settlement
 
@@ -77,6 +78,8 @@ def destination(receipt: dict, outcome: dict | None) -> tuple[str, str] | None:
     if outcome is None:
         return None
     action, reason = outcome["acao"], outcome["motivo"]
+    if reason == project_references.REASON:
+        return TRASH, reason
     if action in {"CREATE", "UPDATE", "UNCHANGED"}:
         return TRASH, action
     if receipt.get("supersedes") and action == "REJECT":
@@ -143,6 +146,8 @@ def review_path(row: dict) -> str:
 
 def proven(root: Path, remote: Any, row: dict) -> bool:
     """The receipts that justify this exit are on Drive, byte for byte."""
+    if row.get("reason") == project_references.REASON and not project_references.proven(root, remote, row["item_id"]):
+        return False
     needed = [e1_source_prepare.RECEIPTS + "/" + row["sha256"] + ".json"]
     if row["settlement"]:
         needed.append(row["settlement"])
@@ -217,7 +222,7 @@ def run(root: Path, remote: Any, shipper: Any, *, apply: bool) -> dict[str, int]
     checked: dict[tuple, bool] = {}
     ready = []
     for row in rows:
-        key = (row["sha256"], row["settlement"], row["record_id"])
+        key = (row["sha256"], row["settlement"], row["record_id"], row["item_id"])
         if key not in checked:
             checked[key] = proven(root, remote, row)
         if checked[key]:
