@@ -73,6 +73,7 @@ MIRROR_FILTER = [
     "+ /" + project_references.RECEIPTS + "/**",
     "+ /" + review_frames.RECEIPTS + "/**",
     "+ /" + note_review.RECEIPTS + "/**",
+    "+ /" + note_state.VALIDATIONS + "/**",
     "+ /99_INBOX/READY_FOR_ANALYSIS/*/evidence-summary.json",
     "- **",
 ]
@@ -583,13 +584,19 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
         if references is not None:
             references.retry()  # notes a project folder did not take last time
             # The reviewer's word about notes, before anything is added to them.
-            def show() -> None:
-                # Said in the indexes now: a failure further on must not leave the old word there.
+            def lower(note_ids: set[str]) -> bool:
+                # Said in the indexes before the notes change: they never promise more than those have.
+                try:
+                    note_state.publish(root, remote, shipper, note_ids)
+                    return True
+                except CycleError:
+                    return False
+                finally:
+                    note_state.strip_local(root)
+            report.update(note_review.Reviews(root, remote, shipper, references, day, lower).run())
+            if report["notes_corrected"] or report["notes_checked"]:
                 show_states(root, remote, shipper)
                 note_state.strip_local(root)
-            report.update(note_review.Reviews(root, remote, shipper, references, day, show).run())
-            if report["notes_corrected"] or report["notes_checked"]:
-                show()
         count, written = decide(DecisionStore(root), responses=responses,
                                 api_key=api_key, apply=True, references=references)
         if references is not None:
