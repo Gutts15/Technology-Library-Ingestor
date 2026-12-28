@@ -55,6 +55,9 @@ INSTRUCTION = (
     "names, stories, photos or messages: only the publication itself and its public author matter.")
 
 
+CUT = "sim"  # the reading did not fit whole; the note says so
+
+
 class ReaderError(Exception):
     """Fixed code only, never provider text or content."""
 
@@ -127,6 +130,8 @@ def _size(reading: dict) -> int:
 def bounded(reading: dict) -> dict:
     """Shrink the largest text first until the evidence fits the lot budget."""
     out = {k: (list(v) if isinstance(v, list) else v) for k, v in reading.items()}
+    if _size(out) > MAX_READING_BYTES:
+        out["cut"] = CUT
     while _size(out) > MAX_READING_BYTES:
         name = max(out, key=lambda k: len(encode(out[k])))
         if isinstance(out[name], list):
@@ -144,6 +149,10 @@ def clean_post(row: Any) -> dict:
         values = row.get(key)
         values = values if isinstance(values, list) else []
         reading[key] = [t for t in (_text(v, chars) for v in values[:count]) if t]
+        if len(values) > count or any(len(_text(v, chars + 1)) > chars for v in values):
+            reading["cut"] = CUT
+    if any(len(_text(row.get(k), n + 1)) > n for k, n in TEXT_FIELDS.items()):
+        reading["cut"] = CUT
     return reading
 
 

@@ -383,6 +383,7 @@ class LastRunTests(unittest.TestCase):
         raw = self.remote_payload()
         self.assertEqual(self.signal.read_bytes(), raw)
         payload = json.loads(raw)
+        self.attention = payload.pop("attention")
         timestamp = datetime.fromisoformat(payload.pop("finished_at_utc"))
         self.assertEqual(timestamp.utcoffset(), timedelta(0))
         self.assertEqual(payload, {
@@ -404,6 +405,7 @@ class LastRunTests(unittest.TestCase):
         raw = self.remote_payload()
         self.assertEqual(self.signal.read_bytes(), raw)
         payload = json.loads(raw)
+        self.attention = payload.pop("attention")
         timestamp = datetime.fromisoformat(payload.pop("finished_at_utc"))
         self.assertEqual(timestamp.utcoffset(), timedelta(0))
         self.assertEqual(payload, {
@@ -411,6 +413,16 @@ class LastRunTests(unittest.TestCase):
             "counts": {"e1_extracted": 2, "e1_held": 1},
         })
         self.assert_protected()
+
+    def test_attention_has_only_fixed_codes_and_numbers(self):
+        self.extra = {"e1_service_codes": {"model_quota_blocked": 2}, "drop_oversize": 1, "drop_no_hash": 0,
+                      "drop_not_sent": 3, "e1_failed": 1, "drop_waiting": 4,
+                      "e2_hold_codes": {"claim_not_grounded": 1, "Nome Privado.txt": 1}}
+        self.assertEqual(cycle.main(), 0)
+        self.assertEqual(json.loads(self.remote_payload())["attention"], {
+            "gemini_failures": {"model_quota_blocked": 2, "claim_not_grounded": 1},
+            "ignored_files": {"oversize": 1, "no_hash": 0, "not_sent": 3},
+            "failed_to_open": 1, "waiting_in_drop_here": 4})
 
     def test_uncertain_does_not_write_signal(self):
         self.failure = cycle.UncertainRemote()

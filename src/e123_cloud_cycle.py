@@ -417,7 +417,7 @@ def read_each(root: Path, remote: Any, chosen: list[dict], day: str, reader: Any
     """Read new sources post by post; what fails stays in DROP_HERE for later."""
     from media_reader import ReaderError
     totals = {"extracted": 0, "duplicates": 0, "held": 0, "lotes_written": 0, "failed": 0,
-              "posts": 0, "service_failures": 0}
+              "posts": 0, "service_failures": 0, "service_codes": {}}
     deadline = time.monotonic() + READ_SECONDS
     started = 0
     cleared = cleared_sources(remote) if chosen else set()
@@ -443,8 +443,9 @@ def read_each(root: Path, remote: Any, chosen: list[dict], day: str, reader: Any
                                           "dropped": row["mtime"][:10]}
             try:
                 got = e1_source_prepare.read_group(root, paths, day, reader, origins, budget_seconds=600)
-            except ReaderError:
+            except ReaderError as exc:
                 totals["service_failures"] += 1
+                totals["service_codes"][str(exc)] = totals["service_codes"].get(str(exc), 0) + 1
                 continue
         totals["posts"] += 1
         for key in ("extracted", "held", "failed"):
@@ -572,8 +573,33 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
                 report.update(drop_exit.expire(root, remote, shipper, day))
                 report.update(review_frames.run(remote, root, shipper, day, {
                     r["file_id"] for r in reviewed if r["decisao"] != "PERGUNTAR"}))
+        try:
+            report["drop_waiting"] = len(remote.list_sources())
+        except CycleError:
+            pass  # only a number for the report: everything above is already done
     report["remote_writes"] = shipper.writes
     return report
+
+
+FIXED_CODE = re.compile(r"[a-z][a-z0-9_]{2,60}(?::[a-z]{2,20})?")
+
+
+def _attention(code: str | None, report: dict[str, Any]) -> dict[str, Any]:
+    """What a person should look at: fixed codes and numbers, never content."""
+    failures: dict[str, int] = {}
+    for name in ("e1_service_codes", "e2_hold_codes"):
+        for key, value in (report.get(name) or {}).items():
+            if FIXED_CODE.fullmatch(str(key)) and type(value) is int:
+                failures[key] = failures.get(key, 0) + value
+    if code and code.startswith("model_"):
+        failures[code] = failures.get(code, 0) + 1
+    for name in ("refs_not_asked", "visual_not_asked"):
+        if report.get(name):
+            failures[name] = report[name]
+    return {"gemini_failures": failures,
+            "ignored_files": {k: report.get("drop_" + k) for k in ("oversize", "no_hash", "not_sent")},
+            "failed_to_open": report.get("e1_failed"),
+            "waiting_in_drop_here": report.get("drop_waiting", report.get("drop_files"))}
 
 
 def _write_last_run(root: Path | None, remote: RcloneRemote | None, status: str,
@@ -585,6 +611,7 @@ def _write_last_run(root: Path | None, remote: RcloneRemote | None, status: str,
             "status": status,
             "code": code,
             "counts": {key: value for key, value in report.items() if type(value) is int},
+            "attention": _attention(code, report),
         }
         raw = (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8")
     except Exception:

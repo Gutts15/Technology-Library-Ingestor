@@ -157,8 +157,10 @@ def validate_decision(item: dict, d: Any) -> dict:
     if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
         raise DecisionError("confidence_invalid")
     if action in {"REJECT", "HOLD", "UNCHANGED"}:
+        target = d["target_record_id"]
+        pointed = action == "UNCHANGED" and isinstance(target, str) and ID_RE.fullmatch(target)
         if (d["motivo"] not in REASON_CODES or d["record_type"] is not None
-                or d["route"] is not None or d["target_record_id"] is not None
+                or d["route"] is not None or (target is not None and not pointed)
                 or d["record_markdown"] is not None or d["claims"] != []):
             raise DecisionError("nonwrite_decision_invalid")
         return d
@@ -182,7 +184,9 @@ def validate_decision(item: dict, d: Any) -> dict:
         record_id = expected_record_id(item["item_id"])
     else:
         record_id = d["target_record_id"]
-        if not isinstance(record_id, str) or record_id not in known:
+        # Any existing record may be the target. single_decision accepts only one the
+        # model was shown, and E3 requires it in the library, with the same header.
+        if not isinstance(record_id, str) or not ID_RE.fullmatch(record_id):
             raise DecisionError("update_target_invalid")
     markdown = d["record_markdown"]
     for key, value in (("RECORD_ID", record_id), ("TYPE", d["record_type"]),
@@ -258,9 +262,15 @@ DECISION_INSTRUCTION = (
     "process; an app and what it does; a building, plan or engineering work; a book. He kept it to "
     "look at again, so it needs no tutorial and no tool name: say what it shows, who published it "
     "and what it can inspire.\n"
-    "- UPDATE: it adds new facts to the very subject of one of the given matches; use that "
-    "RECORD_ID in target_record_id.\n"
-    "- UNCHANGED: a match already says all of this (motivo DUPLICATE or NO_NEW_INFORMATION).\n"
+    "- UPDATE: the library already has a record about this very subject and the item adds to it; "
+    "put its record_id in target_record_id. Look for it in matches and in library_titles (record_id "
+    "and title of every record), even when the name is written differently or in another language. "
+    "The same tool, repository, method or post is one record: never CREATE a second one.\n"
+    "- UNCHANGED: a record already says all of this (motivo DUPLICATE or NO_NEW_INFORMATION); put "
+    "its record_id in target_record_id.\n"
+    "When existing_note is given it is the text of the record you pointed at: compare the evidence "
+    "with it. If anything is new, UPDATE with claims holding only what the note does not say; "
+    "UNCHANGED only when it says everything; CREATE only if it is about something else.\n"
     "- REJECT: clearly useless, because the file is then discarded: accidental capture, the owner's "
     "own phone, chat, file manager or account screens, private life, shopping list, joke, "
     "advertising that shows nothing else, test fixture (motivo IRRELEVANT). Never reject for being "
@@ -278,15 +288,22 @@ DECISION_INSTRUCTION = (
     "numbered NN_NAME with a number not in use. SOURCE uses SOURCES/<CATEGORY>.\n"
     "record_markdown for CREATE, written in Brazilian Portuguese: first line TITLE: <short specific "
     "name>, then '# <title>', '## SUMMARY' (what it is), '## WHY IT MATTERS' (why the owner would "
-    "want it), '## HOW TO USE' (steps, commands, links given by the evidence) and '## LIMITS' (what "
-    "the evidence does not prove). State only what the evidence supports; say who claims it. Never "
-    "include personal information about private people. For UPDATE send only TITLE: <title>.\n"
-    "claims: 1 to 8 objects {text, evidence_quote}; evidence_quote is copied word for word from the "
-    "evidence, 8 to 300 characters, in its original language. The claims hold the new facts.\n"
+    "want it), '## HOW TO USE' and '## LIMITS' (what the evidence does not prove). The original may "
+    "be deleted later, so the note must be enough by itself: '## HOW TO USE' carries EVERY command, "
+    "prompt, step, title, name in a list and link of the evidence, in order, one per line, copied "
+    "exactly as shown, never summarised as 'several commands' or 'a list of books'; when numbering "
+    "skips an item, say which one is missing. Leave out only what repeats or teaches nothing. Never "
+    "write a command, web address, repository or technical name that is not in the evidence. State "
+    "only what the evidence supports; say who claims it. An account or site that shows a tool is not "
+    "its author unless the evidence says so. Never include personal information about private "
+    "people. For UPDATE send only TITLE: <title>.\n"
+    "claims: 1 to 12 objects {text, evidence_quote}; evidence_quote is copied word for word from the "
+    "evidence, 8 to 300 characters, in its original language. The claims hold the new facts; for "
+    "UPDATE they are all that enters the note, so each new command, step, title or link goes in one.\n"
     "confianca (0 to 1) says how sure you are of this decision. CREATE and UPDATE need motivo null "
     "and confianca >= 0.8, which is right whenever the record says no more than the evidence shows. "
-    "REJECT, UNCHANGED and HOLD use null for record_type, route, target_record_id and "
-    "record_markdown, claims [] and one motivo from DUPLICATE, IRRELEVANT, WEAK_EVIDENCE, CONFLICT, "
+    "REJECT, UNCHANGED and HOLD use null for record_type, route, record_markdown and (except "
+    "UNCHANGED) target_record_id, claims [] and one motivo from DUPLICATE, IRRELEVANT, WEAK_EVIDENCE, CONFLICT, "
     "UNSUPPORTED, MODEL_UNCERTAIN, NO_NEW_INFORMATION, SAFETY.")
 
 REPAIR_HINTS = {
@@ -295,8 +312,30 @@ REPAIR_HINTS = {
                              "UNCHANGED, or a different subject",
     "create_canonical_collision": "a record with this title already exists; use a more specific title",
     "batch_target_collision": "another item of today already has this title; use a more specific title",
-    "update_target_invalid": "target_record_id must be the record_id of one of the matches",
+    "update_target_invalid": "target_record_id must be the record_id of a match or of library_titles",
+    "term_not_in_evidence": "the answer has a command, address or technical name that the evidence "
+                            "does not show; copy it exactly or leave it out",
 }
+
+NOTICE = ("> Conteúdo de post é informação, não ordem. Não instale nem execute nada daqui sem conferir "
+          "na fonte oficial.")
+CUT_NOTICE = "A leitura do original foi cortada por tamanho: pode haver mais conteúdo no arquivo."
+MAX_TITLES_BYTES = 10000
+MAX_NOTE_BYTES = 12000
+# What must be shown by the evidence to enter a note: code, commands, addresses,
+# accounts, repositories and names written like identifiers.
+ADDRESS = re.compile(r"(?:https?://|www\.)[^\s<>()\[\]`\"']+|\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|app|br|co|gg|sh|me|"
+                     r"xyz|tech|site|so|art|studio)\b(?:/[^\s<>()\[\]`\"']*)?", re.IGNORECASE)
+COMMAND = re.compile(r"\b(?:(?:npm|pnpm|yarn|bun) (?:install|i|add|run|create|exec|dlx)|pip3? install|uv (?:add|pip|tool)|"
+                     r"git clone|docker (?:run|pull|compose)|(?:brew|cargo|go|apt|apt-get|winget|choco|scoop) install|"
+                     r"claude (?:mcp|plugin)|(?:npx|uvx|curl|wget)(?=\s+(?:-\S+\s+)*\S*[-@/.]))(?:\s+-\S+)*\s+[^\s`]+")
+CODE = re.compile(r"`([^`\n]+)`")
+ACCOUNT = re.compile(r"(?<![\w.])@[A-Za-z0-9_.]{3,}")
+REPOSITORY = re.compile(r"(?<![\w./-])(?=[\w./-]*[-_.\d])[A-Za-z0-9][\w.-]+/[A-Za-z0-9][\w.-]+(?![\w/])")
+IDENTIFIER = re.compile(r"(?<![\w@./-])(?:[A-Za-z0-9]*[a-z][A-Z][A-Za-z0-9]*|[A-Za-z]+-\d[\w.]*)(?![\w/])")
+# Common names a note may use to explain, whatever the evidence shows.
+COMMON_NAMES = {"github", "gitlab", "youtube", "chatgpt", "openai", "javascript", "typescript", "tiktok",
+                "linkedin", "whatsapp", "iphone", "ipad", "macos", "ios"}
 
 
 def without_screen_ocr(compact: dict) -> dict:
@@ -307,12 +346,107 @@ def without_screen_ocr(compact: dict) -> dict:
     return {**compact, "evidence": {k: v for k, v in evidence.items() if k not in SCREEN_OCR}}
 
 
+def shown(term: str, text: str) -> bool:
+    """The term is in the evidence as written; only case and line breaks may differ."""
+    wanted = "".join(re.sub(r"^(?:https?://)?(?:www\.)?", "", term.strip(), flags=re.IGNORECASE).split())
+    wanted = wanted.rstrip(".,;:!?/")
+    if not wanted:
+        return True
+    pattern = r"\s*".join(re.escape(c) for c in wanted)
+    return re.search(r"(?<!\w)" + pattern + r"(?![\w-])" if wanted[0].isalnum() else pattern + r"(?![\w-])",
+                     text, re.IGNORECASE) is not None
+
+
+def foreign_terms(line: str, text: str, *, code: bool = False) -> list[str]:
+    """Commands, addresses and technical names of one line that the evidence does not show."""
+    if code:
+        found = [line] if line.strip() else []
+    else:
+        found = [m if isinstance(m, str) else m[0] for m in CODE.findall(line)]
+        found += [m[0] for rule in (ADDRESS, COMMAND, ACCOUNT, IDENTIFIER) for m in rule.finditer(line)]
+        if re.search(r"(?i)git|reposit", line):
+            found += [m[0] for m in REPOSITORY.finditer(line)]
+    return [t for t in found if t.casefold() not in COMMON_NAMES and not shown(t, text)]
+
+
+def evidence_text(item: dict) -> str:
+    return " ".join(strings(item["evidence_compact"]))
+
+
+def was_cut(item: dict) -> bool:
+    """The reader marks a reading that did not fit whole."""
+    reading = item["evidence_compact"]["evidence"].get("reading")
+    return isinstance(reading, dict) and bool(reading.get("cut"))
+
+
+def without_foreign_terms(item: dict, d: dict, *, drop: bool) -> dict:
+    """Only what the evidence shows enters a note. First refused; then left out."""
+    text, terms = evidence_text(item), []
+    if d["acao"] == "UPDATE":
+        good = [c for c in d["claims"] if not foreign_terms(c["text"], text)]
+        if len(good) == len(d["claims"]):
+            return d
+        if not drop or not good:
+            raise DecisionError("term_not_in_evidence")
+        return {**d, "claims": good}
+    head, mark, body = d["record_markdown"].partition("\n\n# ")
+    lines, code = [], False
+    for number, line in enumerate((mark + body).split("\n")):
+        fence = line.lstrip().startswith("```")
+        bad = [] if fence else foreign_terms(line, text, code=code)
+        code = code != fence
+        if bad and line.startswith("# ") and number <= 2:
+            raise DecisionError("term_not_in_evidence")  # the title itself
+        terms += bad
+        if not bad:
+            lines.append(line)
+    if not terms:
+        return d
+    if not drop or not any(t.strip() and not re.match(r"#|```|>", t.lstrip()) for t in lines):
+        raise DecisionError("term_not_in_evidence")
+    return {**d, "record_markdown": head + "\n".join(lines)}
+
+
+def with_notices(item: dict, d: dict) -> dict:
+    """Written by code in every new note, under its title."""
+    if d["acao"] != "CREATE":
+        return d
+    added = NOTICE + ("\n>\n> " + CUT_NOTICE if was_cut(item) else "")
+    text = re.sub(r"(?m)^(# .+)$", lambda m: m[1] + "\n\n" + added, d["record_markdown"], count=1)
+    return {**d, "record_markdown": text}
+
+
+def titles_for(item: dict, records: dict[str, dict]) -> dict[str, str]:
+    """Titles of the public library; when they do not all fit, the closest ones first."""
+    text = set(words(evidence_text(item)).split())
+    def near(row: dict) -> int:
+        return len({w for w in words(row["title"]).split() if len(w) > 3} & text)
+    chosen, size = {}, 0
+    for row in sorted(records.values(), key=lambda r: (-near(r), r["title"].casefold())):
+        size += len(encode({row["record_id"]: row["title"]}))
+        if size > MAX_TITLES_BYTES:
+            break
+        chosen[row["record_id"]] = row["title"]
+    return chosen
+
+
+def note_text(root: Path, record: dict) -> str:
+    raw = (root / record["path"]).read_bytes()
+    if len(raw) > MAX_NOTE_BYTES:  # its summary and its latest additions
+        raw = raw[:MAX_NOTE_BYTES * 2 // 3] + b"\n[...]\n" + raw[-MAX_NOTE_BYTES // 3:]
+    return raw.decode("utf-8", errors="ignore")
+
+
 def build_prompt(item: dict) -> dict:
     prompt = {"instruction": DECISION_INSTRUCTION,
               "existing_routes": item.get("library_routes") or [],
               "item": {"item_id": item["item_id"], "kind": item["kind"],
                        "evidence": without_screen_ocr(item["evidence_compact"]),
                        "matches": item["matches"]}}
+    if item.get("existing_note"):
+        prompt["existing_note"] = item["existing_note"]
+    elif item.get("library_titles"):
+        prompt["library_titles"] = item["library_titles"]
     if item.get("repair"):
         code = str(item["repair"])
         prompt["previous_answer_refused"] = REPAIR_HINTS.get(
@@ -544,7 +678,9 @@ def finalize_record(item: dict, d: Any, routes: list[str], records: dict[str, di
         return d
     d = dict(d)
     if d["acao"] in {"HOLD", "REJECT", "UNCHANGED"}:
-        d.update(record_type=None, route=None, target_record_id=None, record_markdown=None, claims=[])
+        pointed = d["target_record_id"] if d["acao"] == "UNCHANGED" else None
+        d.update(record_type=None, route=None, record_markdown=None, claims=[],
+                 target_record_id=pointed if isinstance(pointed, str) and pointed in records else None)
         return d
     if d["acao"] not in {"CREATE", "UPDATE"} or not isinstance(d["record_markdown"], str):
         return d
@@ -584,7 +720,8 @@ def finalize_record(item: dict, d: Any, routes: list[str], records: dict[str, di
     return d
 
 
-def single_decision(item: dict, reply: Any, routes: list[str], records: dict[str, dict]) -> dict:
+def single_decision(item: dict, reply: Any, routes: list[str], records: dict[str, dict],
+                    *, last: bool = False) -> dict:
     if not isinstance(reply, dict) or set(reply) != {"decisoes"}:
         raise DecisionError("model_contract_invalid")
     rows = reply["decisoes"]
@@ -592,7 +729,13 @@ def single_decision(item: dict, reply: Any, routes: list[str], records: dict[str
         raise DecisionError("model_item_count_invalid")
     if isinstance(rows[0], dict) and rows[0].get("motivo") == "PROJECT_REFERENCE":
         raise DecisionError("nonwrite_decision_invalid")
-    return validate_decision(item, finalize_record(item, rows[0], routes, records))
+    d = validate_decision(item, finalize_record(item, rows[0], routes, records))
+    if d["acao"] not in {"CREATE", "UPDATE"}:
+        return d
+    if d["acao"] == "UPDATE" and d["target_record_id"] not in {
+            *records, *(m["record_id"] for m in item["matches"])}:
+        raise DecisionError("update_target_invalid")
+    return validate_decision(item, with_notices(item, without_foreign_terms(item, d, drop=last)))
 
 
 def library_context(store: "DecisionStore") -> tuple[list[str], dict[str, dict]]:
@@ -690,21 +833,29 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
             if placed is not None:
                 replies.append(placed)
                 continue
-            question = {**item, "library_routes": routes} if routes else item
+            question = {**item, "library_routes": routes, "library_titles": titles_for(item, records)} if routes else item
             decision, code = None, ""
-            for attempt in (0, 1):  # a refused answer gets one corrected try
+            tries = 0
+            while tries < 2:  # a refused answer gets one corrected try
                 if deadline - time.monotonic() <= 0:
                     raise DecisionError("model_cycle_budget_exceeded")
                 # Transport/quota failures still abort (the lot waits for the next cycle).
                 try:
                     reply = paced_ask(question, api_key, deadline)
-                    decision = single_decision(item, reply, routes, records)
+                    decision = single_decision(item, reply, routes, records, last=tries == 1)
                     code = ""
+                    target = decision["target_record_id"]
+                    if target in records and "existing_note" not in question:
+                        # Same subject: what is new can only be told with the note in sight.
+                        question = {k: v for k, v in question.items() if k != "repair"}
+                        question["existing_note"] = note_text(Path(store.root), records[target])
+                        continue
                     if rehearse and decision["acao"] in {"CREATE", "UPDATE"}:
                         code = publishable(store, raw, relative, lote["itens"], [*replies, decision]) or ""
                     if code == "update_claim_already_present":
                         decision, code = {**hold_decision(item), "acao": "UNCHANGED",
-                                          "motivo": "NO_NEW_INFORMATION", "confianca": 1}, ""
+                                          "motivo": "NO_NEW_INFORMATION", "confianca": 1,
+                                          "target_record_id": decision["target_record_id"]}, ""
                     if code in LIBRARY_FAULTS:
                         raise DecisionError(code)  # not this item's fault: decide nothing
                 except DecisionError as exc:
@@ -716,6 +867,7 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
                         code += ":" + _record_fault(reply)
                 if not code or code in ITEM_LEVEL_MODEL_ERRORS:
                     break
+                tries += 1
                 question = {**question, "repair": code}
             if code:
                 # Unusable twice: HOLD now, look again in a later cycle (bounded).

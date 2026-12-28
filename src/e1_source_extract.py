@@ -36,6 +36,7 @@ CLEARED_MARK = "-cleared"  # before INSTAGRAM_MARK: a person checked this very f
 INSTAGRAM_MARK = "-instagram"  # end of the local name of a screen that came from Instagram
 MAX_PLAIN_TEXT_BYTES = 6000  # must fit one lot item (e1_lote_prepare.MAX_COMPACT_BYTES)
 MAX_READING_SUMMARY_BYTES = 8192
+MAX_LIST_ITEMS = 100  # ready_evidence_bridge keeps no more than this
 MAX_ARCHIVE_ENTRIES = 10000
 SRC = Path(__file__).resolve().parent
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic", ".heif"}
@@ -447,6 +448,8 @@ def extract_group(sources: list[Path], destination: Path, reader: Any, *,
                 output.append(held_package(kind, sha, out, "empty_media"))
                 continue
             reading = {"visible_text": [" ".join(line.split()) for line in text.splitlines() if line.strip()]}
+            if len(reading["visible_text"]) > MAX_LIST_ITEMS:
+                reading["cut"] = "sim"
             if text and len(sources) == 1 and len(encode(reading)) <= MAX_PLAIN_TEXT_BYTES:
                 # Short text is its own best evidence: no model needed to read it.
                 output.append(_package(kind, [sha], {"schema_version": 1, "evidence": {"reading": reading}},
@@ -465,6 +468,8 @@ def extract_group(sources: list[Path], destination: Path, reader: Any, *,
         chosen = [shas[n - 1] for n in numbers]
         kind = kinds[numbers[0] - 1]
         if reading:
+            if any("\n[...]\n" in p.get("text", "") for p in parts):
+                reading = {**reading, "cut": "sim"}  # a long document: only its beginning and end were sent
             output.append(_package(kind, chosen, {"schema_version": 1, "evidence": {"reading": reading}},
                                    destination, None))
         else:
