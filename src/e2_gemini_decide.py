@@ -685,14 +685,28 @@ def route_part(text: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "_", plain.upper()).strip("_")
 
 
+# They end in S and are no plurals: the name without it is another subject.
+NO_PLURAL = {"WINDOWS", "HTTPS", "LDAPS", "IMAPS", "SMTPS", "FTPS", "MQTTS", "COAPS"}
+
+
 def singular(word: str) -> str:
-    """Without the S of a plural. HTTPS (no vowel), CANVAS, ANALYSIS, CORPUS, ACCESS and WINDOWS have none."""
-    return word[:-1] if len(word) > 3 and word != "WINDOWS" and re.search("[AEIOUY].*[^AIUS]S$", word) else word
+    """Without the S of a plural. CANVAS, ANALYSIS, CORPUS and ACCESS have none."""
+    plural = len(word) > 3 and word.isalpha() and word not in NO_PLURAL and re.search("[^AIUS]S$", word)
+    return word[:-1] if plural else word
+
+
+def folder_words(name: str) -> list[str]:
+    """The words of a name in order, without plurals and what is said again right after (AI_AI)."""
+    text, before = " ".join(map(singular, name.split("_"))), ""
+    while text != before:  # letters only: 5_5 is a version
+        before, text = text, re.sub(r"\b([A-Z]+(?: [A-Z]+)*) \1\b", r"\1", text)
+    return text.split(" ")
 
 
 def slipped(left: str, right: str) -> bool:
-    """A letter typed twice, or two neighbours swapped. Any other difference may be another word,
-    such as TRACING and TRACKING or MODEL and MODAL."""
+    """The same word with a letter typed twice, or two neighbours swapped."""
+    if left == right:
+        return True
     if min(len(left), len(right)) < 5 or not (left + right).isalpha():
         return False
     if len(left) != len(right):
@@ -701,25 +715,24 @@ def slipped(left: str, right: str) -> bool:
     return len(apart) == 2 and apart[1] == apart[0] + 1 and left[apart[0]:apart[1] + 1] == right[apart[0]:apart[1] + 1][::-1]
 
 
-def almost_same(left: str, right: str) -> bool:
-    """The same words in the same order, but for repeated words (5_5 is a version), plurals and slips."""
-    words = [re.sub(r"\b([A-Z]+(?: [A-Z]+)*)(?: \1\b)+", r"\1", " ".join(map(singular, name.split("_")))).split(" ")
-             for name in (left, right)]
-    return len(words[0]) == len(words[1]) and all(a == b or slipped(a, b) for a, b in zip(*words))
-
-
-def known_folder(name: str, existing: list[str], compared: Any = str) -> str:
+def known_folder(name: str, existing: list[str], *, domain: bool = False) -> str:
     """The existing folder this name almost spells (04_AI_AI_AGENTS -> 04_AI_AGENTS), or the name itself.
 
-    Between several, the one with the same number; when that does not tell, nothing is guessed.
+    A letter out of place is a slip only in a domain, a broad subject among a few. A category may be
+    any word, such as TRAILS and TRIALS: a folder too many is better than a note in the wrong one.
+    The number of a domain is no part of its name; it only decides between several.
     """
+    def words(folder: str) -> list[str]:
+        return folder_words(re.sub(r"^[0-9]{2}_", "", folder) if domain else folder)
+
     if name in existing or len(name) > 100:
         return name
-    existing = [e for e in existing if len(e) <= 100]
-    found = ({e for e in existing if compared(e) == compared(name)}
-             or {e for e in existing if almost_same(compared(e), compared(name))})
-    if len(found) > 1:
-        found = {e for e in found if e[:3] == name[:3] and compared(e) != e}
+    short = {e for e in existing if len(e) <= 100}
+    found = {e for e in short if words(e) == words(name)}
+    if domain and not found:
+        found = {e for e in short if len(words(e)) == len(words(name)) and all(map(slipped, words(e), words(name)))}
+    if domain and len(found) > 1:
+        found = {e for e in found if e[:3] == name[:3]}
     return found.pop() if len(found) == 1 else name
 
 
@@ -734,8 +747,7 @@ def fix_route(route: Any, record_type: Any, routes: list[str]) -> Any:
     if len(parts) < 2:
         return route
     known = [r.split("/") for r in routes if r.count("/") == 1 and not r.startswith("SOURCES/")]
-    # The number of a domain is no part of its name: AI_AGENTS -> 04_AI_AGENTS.
-    domain = known_folder(parts[0], [d for d, _ in known], lambda d: re.sub(r"^[0-9]{2}_", "", d))
+    domain = known_folder(parts[0], [d for d, _ in known], domain=True)
     return domain + "/" + known_folder(parts[1], [c for d, c in known if d == domain])
 
 

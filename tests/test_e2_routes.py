@@ -22,13 +22,13 @@ def fixed(route, record_type="TECHNOLOGY", routes=ROUTES):
 
 class FolderNameTests(unittest.TestCase):
     def test_almost_the_name_of_an_existing_domain_is_that_domain(self):
-        for slip in ("04_AI_AI_AGENTS", "04_AI_AGENT", "05_AI_AGENTS", "04_AI_AGNETS",
+        for slip in ("04_AI_AI_AGENTS", "04_AI_AI_AI_AI_AGENTS", "04_AI_AGENT", "05_AI_AGENTS", "04_AI_AGNETS",
                      "04_AI_GAENTS", "04_AI_AGEENTS", "04_AI_AGENTS_AI_AGENTS", "AI_AI_AGENTS"):
             with self.subTest(slip=slip):
                 self.assertEqual(fixed(slip + "/WORKFLOWS"), "04_AI_AGENTS/WORKFLOWS")
 
     def test_almost_the_name_of_an_existing_category_is_that_category(self):
-        for slip in ("WORKFLOW", "WORKFLOWS_WORKFLOWS", "WORKFLWOS", "WORKFLOWWS"):
+        for slip in ("WORKFLOW", "WORKFLOWS_WORKFLOWS", "WORKFLOW_WORKFLOWS_WORKFLOWS_WORKFLOWS"):
             with self.subTest(slip=slip):
                 self.assertEqual(fixed("04_AI_AGENTS/" + slip), "04_AI_AGENTS/WORKFLOWS")
         self.assertEqual(fixed("04_AI_AI_AGENTS/MODEL"), "04_AI_AGENTS/MODELS")
@@ -49,13 +49,15 @@ class FolderNameTests(unittest.TestCase):
                       "11_GAMING/32_BIT", "11_GAMING/10800P", "02_WEB_DEVELOPMENT/LAYERS",
                       "02_WEB_DEVELOPMENT/CHARTS", "02_WEB_DEVELOPMENT/FORUMS", "02_WEB_DEVELOPMENT/PAINTER",
                       "02_WEB_DEVELOPMENT/WINDOWS_API", "01_GAME_DEVELOPMENT/UNREAL_ENGINE_5_5",
-                      "02_WEB_DEVELOPMENT/HTTPS", "02_WEB_DEVELOPMENT/CANVAS",
+                      "02_WEB_DEVELOPMENT/HTTPS", "02_WEB_DEVELOPMENT/LDAPS", "02_WEB_DEVELOPMENT/POP3S",
+                      "11_GAMING/TRIALS", "01_GAME_DEVELOPMENT/DESSERT", "02_WEB_DEVELOPMENT/CANVAS",
                       "02_WEB_DEVELOPMENT/TRACING", "02_WEB_DEVELOPMENT/TRACKINGS_AND_LOGS", "04_AI_AGENTS/TEXT_TO_IMAGE_TO_TEXT"):
             with self.subTest(route=route):
                 self.assertEqual(fixed(route, routes=[
                     *ROUTES, "04_AI_AGENTS/TEXT_TO_IMAGE", "11_GAMING/16_BIT", "11_GAMING/1080P",
                     "02_WEB_DEVELOPMENT/PLAYERS", "02_WEB_DEVELOPMENT/CHATS", "02_WEB_DEVELOPMENT/FORMS",
-                    "02_WEB_DEVELOPMENT/PAINTE", "02_WEB_DEVELOPMENT/HTTP",
+                    "02_WEB_DEVELOPMENT/PAINTE", "02_WEB_DEVELOPMENT/HTTP", "02_WEB_DEVELOPMENT/LDAP", "02_WEB_DEVELOPMENT/POP3",
+                    "11_GAMING/TRAILS", "01_GAME_DEVELOPMENT/DESERT",
                     "02_WEB_DEVELOPMENT/WINDOW_API", "01_GAME_DEVELOPMENT/UNREAL_ENGINE_5",
                     "02_WEB_DEVELOPMENT/CANVA", "02_WEB_DEVELOPMENT/TRACKING"]), route)
 

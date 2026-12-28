@@ -171,10 +171,10 @@ Counts: `frames_videos`, `frames_failed`, `frames_waiting`, `frames_removed`.
 - Gemini receives the titles of the public library (never project notes) and points
   at the record in `target_record_id`; the item is then asked once more with that
   note in sight. Repeated claims are skipped, the new ones are still added.
-- A new note does not open a folder whose name almost spells an existing one: a repeated word, a
-  plural, another domain number, a letter typed twice or two letters swapped. It goes to the existing
-  folder. The same holds between the notes of one lot. Any other difference may be another subject,
-  so it still opens a new folder.
+- A new note does not open a folder whose name almost spells an existing one: a repeated word or a
+  plural and, in a domain, another number, a letter typed twice or two letters swapped. It goes to
+  the existing folder. The same holds between the notes of one lot. Any other difference may be
+  another subject, so it still opens a new folder.
 - Each Gemini answer is saved when it arrives, in `99_INBOX/CURATION/E2_ANSWERS` (private, one
   file per lot). If the service fails halfway, the next cycle asks only what is missing. The lot is
   still decided whole or not at all, a saved answer passes every check again, and it is used only
