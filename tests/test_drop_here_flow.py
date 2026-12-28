@@ -812,6 +812,16 @@ class ExpiryTests(FlowCase):
         away.rename(self.file)
         self.assertEqual((self.run_cycle("2027-12-29")["expired"], self.file.is_file()), (0, True))
 
+    def test_another_file_in_its_place_ends_the_claim(self) -> None:
+        away, other = self.tmp / "fora.txt", self.tmp / "outro.txt"
+        self.file.rename(away)
+        self.file.write_text("outro arquivo, mesmo nome")
+        self.run_cycle("2027-12-28")
+        self.assertEqual((self.receipts()[0]["state"], self.file.is_file()), ("LEFT", True))
+        self.file.rename(other)
+        away.rename(self.file)
+        self.assertEqual((self.run_cycle("2027-12-29")["expired"], self.file.is_file()), (0, True))
+
     def test_file_of_someone_else_is_never_touched(self) -> None:
         other = self.file.with_name("minha.txt")
         other.write_text("posto aqui pelo dono")

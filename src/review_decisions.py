@@ -160,7 +160,7 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
                 continue
         if reads == MAX_DECISIONS:
             break  # the rest is older and waits
-        reads += 1
+        reads += known.get("state") != "PLANNED"  # a started move is always looked at again
         raw = remote.read(DECISIONS + "/" + row["path"]) if row["size"] <= MAX_DECISION_BYTES else b""
         if not isinstance(raw, bytes):
             # It may be the newest word about any of the files: decide nothing now.

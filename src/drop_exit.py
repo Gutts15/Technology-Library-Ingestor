@@ -342,7 +342,7 @@ def expire(root: Path, remote: Any, shipper: Any, day: str) -> dict[str, int]:
     for path, row in due:
         place = row["review_path"]
         here = listed.get(place, [])
-        if not here:
+        if row["file_id"] not in {r["id"] for r in here}:
             if row["state"] == "EXPIRING" and row["file_id"] in trashed:
                 note(path, row, "EXPIRED")  # an interrupted cycle had already moved it
             elif row["state"] == "DONE":
