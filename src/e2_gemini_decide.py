@@ -695,9 +695,9 @@ def singular(word: str) -> str:
     return word[:-1] if plural else word
 
 
-def folder_words(name: str) -> list[str]:
+def folder_words(name: str, form: Any = singular) -> list[str]:
     """The words of a name in order, without plurals and what is said again right after (AI_AI)."""
-    text, before = " ".join(map(singular, name.split("_"))), ""
+    text, before = " ".join(map(form, name.split("_"))), ""
     while text != before:  # letters only: 5_5 is a version
         before, text = text, re.sub(r"\b([A-Z]+(?: [A-Z]+)*) \1\b", r"\1", text)
     return text.split(" ")
@@ -725,15 +725,19 @@ def known_folder(name: str, existing: list[str], *, domain: bool = False) -> str
     def plain(folder: str) -> str:
         return re.sub(r"^[0-9]{2}_", "", folder) if domain else folder
 
-    def words(folder: str) -> list[str]:
-        return folder_words(plain(folder))
+    def words(folder: str, form: Any = singular) -> list[str]:
+        return folder_words(plain(folder), form)
+
+    def slip(folder: str) -> bool:  # AGENST is seen only with the S of AGENTS in place
+        return any(len(words(folder, form)) == len(words(name, form))
+                   and all(map(slipped, words(folder, form), words(name, form))) for form in (singular, str))
 
     if name in existing or len(name) > 100:
         return name
     short = {e for e in existing if len(e) <= 100}
     found = {e for e in short if plain(e) == plain(name)} or {e for e in short if words(e) == words(name)}
     if domain and not found:
-        found = {e for e in short if len(words(e)) == len(words(name)) and all(map(slipped, words(e), words(name)))}
+        found = {e for e in short if slip(e)}
     if domain and len(found) > 1:
         found = {e for e in found if e[:3] == name[:3]}
     return found.pop() if len(found) == 1 else name

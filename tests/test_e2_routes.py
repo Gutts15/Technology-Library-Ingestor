@@ -22,7 +22,7 @@ def fixed(route, record_type="TECHNOLOGY", routes=ROUTES):
 
 class FolderNameTests(unittest.TestCase):
     def test_almost_the_name_of_an_existing_domain_is_that_domain(self):
-        for slip in ("04_AI_AI_AGENTS", "04_AI_AI_AI_AI_AGENTS", "04_AI_AGENT", "05_AI_AGENTS", "04_AI_AGNETS",
+        for slip in ("04_AI_AI_AGENTS", "04_AI_AGENST", "04_AI_AGENTSS", "04_AI_AI_AGENST", "04_AI_AI_AI_AI_AGENTS", "04_AI_AGENT", "05_AI_AGENTS", "04_AI_AGNETS",
                      "04_AI_GAENTS", "04_AI_AGEENTS", "04_AI_AGENTS_AI_AGENTS", "AI_AI_AGENTS"):
             with self.subTest(slip=slip):
                 self.assertEqual(fixed(slip + "/WORKFLOWS"), "04_AI_AGENTS/WORKFLOWS")
