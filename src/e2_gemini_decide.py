@@ -333,7 +333,8 @@ COMMAND = re.compile(r"\b(?:(?:npm|pnpm|yarn|bun) (?:install|i|add|run|create|ex
 CODE = re.compile(r"`([^`\n]+)`")
 # What may follow a command written without backticks; any other word is part of it.
 AFTER_COMMAND = re.compile(r"(?:(?:(?<=\s\.\.)|(?<!\S[.,;:)]))[ \t]+(?!(?:para|e|ou|no|na|em|com|que|se|depois|antes|to|and|or|in|on|for|with|then|from)(?=[\s.,;:()]|$))"
-                           r"(?:[^\s`.,;:()]|\.(?=[\w./\s),;:]|$))[^\s`]*)+", re.IGNORECASE)
+                           r"[^\s`,;:()][^\s`]*)+", re.IGNORECASE)
+MARKS = ",;:)!?\"'”’]"  # what a sentence may put after a command
 FOLDER = re.compile(r"\s(\.{1,2}/?)$")  # "docker build .": this dot is an argument, not the end of a sentence
 ACCOUNT = re.compile(r"(?<![\w.])@[A-Za-z0-9_.]{3,}")
 REPOSITORY = re.compile(r"(?<![\w./-])(?=[\w./-]*[-_.\d])[A-Za-z0-9][\w.-]+/[A-Za-z0-9][\w.-]+(?![\w/])")
@@ -360,10 +361,11 @@ def shown(term: str, text: str) -> bool:
     # The words of a command stay apart as they are; only the end of a line may fall inside one.
     inside = r"(?:[ \t]*\n[ \t]*)?" if " " in wanted else r"\s*"
     pattern = r"\s+".join(inside.join(re.escape(c) for c in word) for word in wanted.split())
-    if folder := FOLDER.search(term.strip().rstrip(",;:)!?")):
+    if folder := FOLDER.search(term.strip().rstrip(MARKS)):
         pattern += r"\s+" + re.escape(folder[1]) + r"(?![./])"
     if " " in wanted:
-        pattern += r"(?![=@+]|[./:]\w)"  # a piece of the last argument is not the argument
+        # The last argument ends there: "react" is not shown by "react@18" nor by "react[all]".
+        pattern += r"(?=$|[\s`\"'“”‘’)\]};!?…|]|[.,:/](?!\w))"
     return re.search(r"(?<!\w)" + pattern + r"(?![\w-])" if wanted[0].isalnum() else pattern + r"(?![\w-])",
                      text, re.IGNORECASE) is not None
 
@@ -378,7 +380,7 @@ def foreign_terms(line: str, text: str, *, code: bool = False) -> list[str]:
         for m in COMMAND.finditer(line):
             more = AFTER_COMMAND.match(line, m.end()) if m[0][-1] not in ".,;:)" or FOLDER.search(m[0]) else None
             if more:
-                whole = line[m.start():more.end()].rstrip(",;:)")
+                whole = line[m.start():more.end()].rstrip(MARKS)
                 found.append(whole if FOLDER.search(whole) else whole.rstrip(".,;:)"))
         if re.search(r"(?i)git|reposit", line):
             found += [m[0] for m in REPOSITORY.finditer(line)]

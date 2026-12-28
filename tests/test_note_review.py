@@ -123,6 +123,18 @@ class NoteReviewTests(FlowCase):
         with patch.object(self.drive, "list_texts", twins):
             self.assertEqual((self.cycle(), self.states()), ({"unread": 2}, []))
 
+    def test_two_decisions_under_one_name_hold_their_own_note_only(self) -> None:
+        for note_id, expected in ((PRIOR_ID, {"unread": 2}), ("f" * 20, {"unread": 2, "corrected": 1})):
+            self.setUp()
+            self.decide_note("a", "CORRIGIR", NEW)
+            twin = f"2026-12-28_{note_id}"
+            self.decide_note(twin)
+            real = self.drive.list_texts
+            twins = lambda *a: [t for r in real(*a) for t in (
+                [r] if r["path"] != twin + ".json" else [{**r, "sha256": None}] * 2)]
+            with patch.object(self.drive, "list_texts", twins):
+                self.assertEqual(self.cycle(), expected)
+
     def test_newest_decision_read_back_empty_never_lets_an_older_one_act(self) -> None:
         self.decide_note("a", "CORRIGIR", NEW)
         self.decide_note("b")

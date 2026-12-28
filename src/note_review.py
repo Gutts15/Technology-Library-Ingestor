@@ -39,6 +39,7 @@ MAX_DECISION_BYTES = 96 * 1024
 MAX_NOTE_BYTES = 64 * 1024
 MAX_DECISIONS = 200
 NOTE_ID = re.compile(r"^[0-9a-f]{20}$")
+NAMED = re.compile(r"_([0-9a-f]{20})\.json$")  # 2026-12-28_<nota_id>.json
 SHA = re.compile(r"^[0-9a-f]{64}$")
 FOOTER = re.compile(r"(?m)^- Nota criada pelo ciclo da Technology Library\..*\n?")
 COUNTS = ("checked", "corrected", "invalid", "stale", "missing", "superseded", "unread", "unconfirmed")
@@ -274,10 +275,16 @@ class Reviews:
     def run(self) -> dict[str, int]:
         waiting = []
         rows = self.remote.list_texts(DECISIONS, MAX_DECISION_BYTES)
-        names = [r["path"] for r in rows]  # two under one name cannot be told apart, nor whose word is newer
-        if unread := sum(r.get("unread", False) or names.count(r["path"]) > 1 for r in rows):
-            self.counts["notes_unread"] += unread  # they may be the newest words: decide nothing now
+        # Two under one name cannot be told apart, nor whose word is newer: their note, told by the
+        # name of the file, waits until one of them goes. The other notes go on.
+        names = [r["path"] for r in rows]
+        twins = [r for r in rows if names.count(r["path"]) > 1]
+        held = {m[1] if (m := NAMED.search(r["path"])) else None for r in twins}
+        unread = [r for r in rows if r.get("unread")]
+        self.counts["notes_unread"] += len(unread) + len(twins)
+        if unread or None in held:  # they may be the newest words about any note: decide nothing now
             return self.counts
+        rows = [r for r in rows if r not in twins]
         for row in rows:
             sha = row["sha256"]
             if not isinstance(sha, str) or not SHA.fullmatch(sha):
@@ -297,7 +304,9 @@ class Reviews:
             if not isinstance(raw, bytes) or (row["size"] <= MAX_DECISION_BYTES and sha256(raw) != row["sha256"]):
                 self.counts["notes_unread"] += 1  # it may be the newest word: decide nothing now
                 return self.counts
-            found.append((row["sha256"], parse(raw), row["mtime"]))
+            choice = parse(raw)
+            if choice is None or choice["nota_id"] not in held:
+                found.append((row["sha256"], choice, row["mtime"]))
         about = {choice["nota_id"] for _, choice, _ in found if choice is not None}
         if about and not self.lower(about):
             # The indexes could go on giving André's word to a new text: nothing is written now.
