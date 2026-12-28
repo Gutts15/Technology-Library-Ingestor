@@ -323,6 +323,7 @@ class DropHereFlowTests(FlowCase):
         for line, bad in (("npm install pacote outro", True), ("`npm install pacote outro`", True),
                           ("npm install pacote e pronto", False), ("npm install react lodash", False),
                           ("npm install react lodash express", True),
+                          ("npm install pacote on-finished", True),
                           ("npm install pacote para instalar", False), ("npm install pacote.", False),
                           ("npm install pacote", False)):
             self.assertEqual(bool(e2.foreign_terms(line, seen)), bad, line)
