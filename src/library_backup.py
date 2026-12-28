@@ -35,8 +35,7 @@ OWN = {".gitattributes": b"* -text\n", "LEIA-ME.md": (
 # The section the cycle writes at the end of each note of a project folder.
 OWN_NOTE = re.compile(r"(?m)^## ORIGEM[ \t]*$(?:\n(?!#).*)*\n- Nota criada pelo ciclo da Technology Library\.")
 COPIED = re.compile(r"^" + PROJECT_FOLDER + r"/.* \[([0-9a-f]{12})\]\.md$")
-NAMED = re.compile(r"\(([0-9a-f]{8})\)")  # "Alfa (4f324939).md"
-MAX_FILES, MAX_FILE_BYTES = 5000, 1024 * 1024
+MAX_FILES, MAX_FILE_BYTES = 5000, 16 * 1024 * 1024
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # Published by GitHub at https://api.github.com/meta
 GITHUB_HOST = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
@@ -99,9 +98,9 @@ def library_notes(remote: Any) -> dict[str, bytes]:
     return out
 
 
-def project_folders(remote: Any) -> tuple[dict[str, str], set[str]]:
-    """Drive folder -> neutral key, where the cycle has put notes, and the short IDs in their names."""
-    folders, short = {}, set()
+def project_folders(remote: Any) -> tuple[dict[str, str], set[tuple[str, str]]]:
+    """Drive folder -> neutral key, where the cycle has put notes, and the exact names with its ID."""
+    folders, named = {}, set()
     for row in remote.list_sources(RECEIPTS):
         raw = remote.read(f"{RECEIPTS}/{row['path']}")
         if not isinstance(raw, bytes):
@@ -112,10 +111,11 @@ def project_folders(remote: Any) -> tuple[dict[str, str], set[str]]:
             if (note["state"] == "DONE" and KEY.fullmatch(note["key"]) and len(parts) == 2
                     and parts[0] == PROJECT_FOLDER and parts[1].endswith(".md")):
                 folders[note["folder_id"]] = note["key"]
-                short.add(row["path"][:8])
+                if f"({row['path'][:8]})" in parts[1]:  # "Alfa (4f324939).md"
+                    named.add((note["folder_id"], parts[1]))
         except (ValueError, KeyError, TypeError, AttributeError):
             raise BackupError("receipt_invalid") from None
-    return folders, short
+    return folders, named
 
 
 def code(file_id: str) -> str:
@@ -126,18 +126,18 @@ def code(file_id: str) -> str:
 def project_notes(remote: Any, known: set[str]) -> tuple[dict[str, bytes], int]:
     """The cycle's own notes, also when renamed, and how many other .md files were left out.
 
-    A note is told by its ORIGEM section, by the ID the cycle puts in its name, or by having
-    been copied before: whatever the owner edits in it, it goes on being copied.
+    A note is told by its ORIGEM section, by the exact name the cycle gave it, with its ID,
+    or by having been copied before: whatever the owner edits in it, it goes on being copied.
     """
     out, foreign = {}, 0
-    folders, short = project_folders(remote)
+    folders, named = project_folders(remote)
     for folder, key in folders.items():
         rows = remote.project_list(folder)
         if rows is None:
             raise BackupError("project_folder_silent")
         for row in rows:
-            note = code(row["id"]) in known or ((m := NAMED.search(row["name"])) is not None and m[1] in short)
-            if not note and row["size"] > MAX_FILE_BYTES:  # the cycle never writes one so big
+            note = code(row["id"]) in known or (folder, row["name"]) in named
+            if not note and row["size"] > MAX_FILE_BYTES:  # nobody's note is so big
                 foreign += 1
                 continue
             raw = remote.by_id(row["id"])

@@ -123,10 +123,17 @@ class BackupTests(unittest.TestCase):
     def test_note_edited_before_the_first_copy_is_told_by_the_id_in_its_name(self) -> None:
         self.receipt("4f324939d5d4", "P08", "Referências/Alfa (4f324939).md")
         self.drive.projects = {("folder", "Referências/Alfa (4f324939).md"): b"# Texto do dono\n",
-                               ("folder", "Referências/Meu (00000000).md"): b"# private\n"}
+                               ("folder", "Referências/Cópia de Alfa (4f324939).md"): b"# private\n"}
         counts = backup.backup(self.drive, self.repository, "2026-12-28")
         self.assertEqual((counts["projects"], counts["foreign"]), (1, 1))
         self.assertIn(kept("Alfa (4f324939)"), self.copy())
+
+    def test_big_notes_are_copied_too(self) -> None:
+        big = b"x" * (2 * 1024 * 1024)
+        self.drive.files["00_LIBRARY/A/tool.md"] = big
+        self.drive.projects = {("folder", "Referências/Renomeada.md"): OWN + big}
+        counts = backup.backup(self.drive, self.repository, "2026-12-28")
+        self.assertEqual((counts["library"], counts["projects"]), (2, 1))
 
     def test_note_that_left_and_came_back_edited_and_big_is_copied(self) -> None:
         note = ("folder", "Referências/Nota.md")
