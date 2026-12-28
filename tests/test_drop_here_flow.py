@@ -745,7 +745,7 @@ class ProjectReferenceTests(FlowCase):
         self.projects = self.drive.base.parent / "projects"
         self.drive.write(project_references.MAP, json.dumps({
             "schema_version": 1, "projects": [{"key": "P01", "folder_id": self.GAME, "about": "a game"}],
-            "books": {"folder_id": self.BOOKS}}).encode())
+            "books": {"folder_id": self.BOOKS}, "folder_link": "https://drive.example/{id}"}).encode())
         (self.drop / "post.txt").write_text("Ferramenta Alfa faz agentes de IA e mostra cada passo.")
         self.where, self.prompts = ("P01", 0.9), []
 
@@ -775,7 +775,7 @@ class ProjectReferenceTests(FlowCase):
         self.assertEqual((self.notes(), self.left()), ([], []))
         line, = [x for x in (self.drive.base / note_state.MASTER).read_text(encoding="utf-8").splitlines()
                  if self.GAME in x]
-        self.assertEqual(line, f"- [Alfa para agentes]({note_state.FOLDER_LINK}{self.GAME}) "
+        self.assertEqual(line, f"- [Alfa para agentes](https://drive.example/{self.GAME}) "
                                f"`Referências/{path.name}` - automática")
         kept, = [json.loads(p.read_bytes()) for p in (self.drive.base / project_references.RECEIPTS).glob("*.json")]
         self.assertTrue((self.drive.base / kept["reading"]).is_file())
@@ -783,7 +783,7 @@ class ProjectReferenceTests(FlowCase):
         # What the post says about validation is not a validation, and a broken receipt hides nothing.
         self.assertIn("Estado: validada por André.", text)
         self.drive.write(project_references.RECEIPTS + "/ruim.json", b'{"state": "DONE"}')
-        self.assertEqual(note_state.project_lines(self.drive.base), [line])
+        self.assertEqual(note_state.project_lines(self.drive.base, "https://drive.example/{id}"), [line])
         (self.drive.base / project_references.RECEIPTS / "ruim.json").unlink()
         self.assertNotIn(self.GAME, self.prompts[0])
         self.assertNotIn("post.txt", self.prompts[0])

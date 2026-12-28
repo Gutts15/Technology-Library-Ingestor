@@ -67,10 +67,10 @@ def load_map(remote: Any) -> dict[str, dict[str, str]]:
     return rows
 
 
-def load_link(remote: Any) -> str:
-    """How a Drive file is opened by ID, kept with the map because it is private."""
+def load_link(remote: Any, key: str = "file_link") -> str:
+    """How a Drive file (or folder) is opened by ID, kept with the map because it is private."""
     raw = remote.read(MAP)
-    link = json.loads(raw).get("file_link", "{id}") if raw else "{id}"
+    link = json.loads(raw).get(key, "{id}") if raw else "{id}"
     if not isinstance(link, str) or link.count("{id}") != 1 or len(link) > 200 or "\n" in link:
         raise ProjectReferenceError("project_map_invalid")
     return link
