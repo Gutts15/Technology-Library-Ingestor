@@ -103,6 +103,12 @@ class DirRemote:
         with p.open("xb") as stream:
             stream.write(raw)
 
+    def project_replace(self, folder_id: str, rel: str, raw: bytes) -> None:
+        (self.base.parent / "projects" / folder_id / rel).write_bytes(raw)
+
+    def project_modified(self, folder_id: str, rel: str):
+        return rel.rsplit("/", 1)[-1]  # like list_sources: here a file's "time" is its name
+
     def read(self, rel: str):
         p = self._p(rel)
         return p.read_bytes() if p.is_file() else False

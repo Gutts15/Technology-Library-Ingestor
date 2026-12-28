@@ -132,6 +132,20 @@ Counts: `frames_videos`, `frames_failed`, `frames_waiting`, `frames_removed`.
 - `SOURCE_READING` in a new note, or `reading` in the receipt of a project note,
   is the path of the stored reading; `SOURCE_FILE_ID` / `origin` is the original.
 
+**The reviewer's word about a note** (`src/note_review.py`)
+- One JSON file per decision in `99_INBOX/CURATION/NOTE_REVIEWS`, with exactly the keys
+  `schema_version` (1), `nota_id` (`RECORD_ID`, or the receipt's `item_id` for a project note),
+  `nota_modificada` (the modification time Drive shows, with its milliseconds),
+  `decisao` (`CONFERIDA` or `CORRIGIR`), `texto` (null, or the whole new body starting
+  with the same `# title`) and `motivo`.
+- The corrected text is stored as it came, without any model. The header, the notice,
+  the origin lines and the link sections written by code stay as they were.
+- The previous version goes to `NOTE_VERSIONS/<nota_id>/<sha256>.md` before anything is written.
+- A receipt in `NOTE_REVIEW_RECEIPTS` says DONE, INVALID, STALE (the note changed after
+  it was read), MISSING or SUPERSEDED. The newest decision wins; an unread one stops
+  this step only. Counts are `notes_*` in the report.
+- To undo one correction: send another CORRIGIR with the text kept in `NOTE_VERSIONS`.
+
 **Reanalysis of unusable Gemini answers**
 - A refused answer (broken contract, quote not found, title already taken) gets one
   corrected try in the same cycle. Records are rehearsed against E3 before they are

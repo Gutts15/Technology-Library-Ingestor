@@ -7,7 +7,9 @@ book suggestion. The projects are only known through a private map on Drive;
 the model sees neutral keys (P01...) and generic descriptions.
 
 In a project folder this code only ever creates a new file inside one fixed
-subfolder. It never edits, moves, overwrites or deletes anything there.
+subfolder. It never moves or deletes anything there, and writes over one thing
+only: its own note, when the reviewer corrected it (note_review.py) and the file
+still has exactly the bytes the receipt says.
 
 A private receipt holds the note itself: PLANNED before the file is written,
 DONE after it was read back, so an interrupted cycle finishes the same file.
@@ -18,6 +20,7 @@ The library's own decision for that item is UNCHANGED / PROJECT_REFERENCE.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -191,17 +194,32 @@ class References:
             return
         raw = row["text"].encode("utf-8")
         there = seen_there(self.remote, row["folder_id"], row["path"])
-        if there is False:
+        write = None
+        if "replaces" in row:
+            if isinstance(there, bytes) and hashlib.sha256(there).hexdigest() == row["replaces"]:
+                write = self.remote.project_replace
+        elif there is False:
+            write = self.remote.project_create
+        if write is not None:
             try:
-                self.remote.project_create(row["folder_id"], row["path"], raw)
+                write(row["folder_id"], row["path"], raw)
             except Exception:
                 pass  # the look below says what happened
             there = seen_there(self.remote, row["folder_id"], row["path"])
+        if "replaces" in row and there is not None and there != raw and (
+                there is False or hashlib.sha256(there).hexdigest() != row["replaces"]):
+            # Changed, moved or removed by hand meanwhile: that wins, and the receipt
+            # goes back to the note it had. The refused text stays in its decision.
+            self.counts["refs_failed"] += 1
+            self.save({**{k: v for k, v in row.items() if k not in {"replaces", "previous", "validado_por"}},
+                       **row["previous"]}, "DONE")
+            return
         if there != raw:  # unreachable, or something else has that name: never overwrite
             self.counts["refs_failed"] += 1
             return
-        self.save(row, "DONE")
-        self.counts["refs_books" if row["key"] == BOOKS else "refs_project"] += 1
+        self.save({k: v for k, v in row.items() if k not in {"replaces", "previous"}}, "DONE")
+        if "replaces" not in row:
+            self.counts["refs_books" if row["key"] == BOOKS else "refs_project"] += 1
 
 
 def seen_there(remote: Any, folder_id: str, path: str) -> Any:

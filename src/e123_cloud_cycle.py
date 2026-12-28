@@ -44,6 +44,7 @@ import e1_lote_prepare
 import e1_source_prepare
 import e3_commit_fixture
 import e3_recovery_fixture
+import note_review
 import note_state
 import project_references
 import review_decisions
@@ -71,6 +72,7 @@ MIRROR_FILTER = [
     "+ /" + review_decisions.RECEIPTS + "/**",
     "+ /" + project_references.RECEIPTS + "/**",
     "+ /" + review_frames.RECEIPTS + "/**",
+    "+ /" + note_review.RECEIPTS + "/**",
     "+ /99_INBOX/READY_FOR_ANALYSIS/*/evidence-summary.json",
     "- **",
 ]
@@ -200,7 +202,7 @@ class RcloneRemote:
         return self._run(["rcat", self.base + relative], raw, timeout=300).returncode == 0
 
     # Project folders: the same connection, starting at another folder. Read one
-    # file or create one file; there is no way here to change or remove any.
+    # file, create one, or write over the cycle's own note; nothing here removes any.
     def project_read(self, folder_id: str, relative: str) -> bytes | bool | None:
         start = ["--drive-root-folder-id", folder_id]
         folder, name = relative.split("/")
@@ -223,6 +225,19 @@ class RcloneRemote:
     def project_create(self, folder_id: str, relative: str, raw: bytes) -> None:
         # The caller has just seen that the name is free; the readback decides.
         self._run(["rcat", "tl:" + relative, "--immutable", "--drive-root-folder-id", folder_id], raw)
+
+    def project_replace(self, folder_id: str, relative: str, raw: bytes) -> None:
+        # The caller has just seen the exact old bytes; Drive keeps the file ID and its versions.
+        self._run(["rcat", "tl:" + relative, "--drive-root-folder-id", folder_id], raw)
+
+    def project_modified(self, folder_id: str, relative: str) -> str | None:
+        folder, name = relative.split("/")
+        listed = self._run(["lsjson", "tl:" + folder, "--files-only", "--drive-root-folder-id", folder_id])
+        try:
+            rows = json.loads(listed.stdout or b"[]") if listed.returncode == 0 else []
+            return next((str(r["ModTime"]) for r in rows if r["Name"] == name), None)
+        except (ValueError, KeyError, TypeError):
+            return None
 
 
 class Shipper:
@@ -482,6 +497,13 @@ def extract_each(root: Path, paths: list[Path], day: str) -> dict[str, int]:
     return totals
 
 
+def show_states(root: Path, remote: Any, shipper: Any) -> int:
+    try:
+        return note_state.publish(root, remote, shipper)
+    except CycleError:
+        return 0  # Drive did not list the library: the next cycle puts the layer back
+
+
 def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = None,
               api_key: str | None = None, responses: Any = None,
               pull: bool = True, report: dict[str, Any] | None = None,
@@ -538,6 +560,14 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
         references = project_references.References(root, remote, shipper, api_key) if exits == "apply" else None
         if references is not None:
             references.retry()  # notes a project folder did not take last time
+            # The reviewer's word about notes, before anything is added to them.
+            def show() -> None:
+                # Said in the indexes now: a failure further on must not leave the old word there.
+                show_states(root, remote, shipper)
+                note_state.strip_local(root)
+            report.update(note_review.Reviews(root, remote, shipper, references, day, show).run())
+            if report["notes_corrected"] or report["notes_checked"]:
+                show()
         count, written = decide(DecisionStore(root), responses=responses,
                                 api_key=api_key, apply=True, references=references)
         if references is not None:
@@ -575,10 +605,7 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
                 report.update(drop_exit.expire(root, remote, shipper, day))
                 report.update(review_frames.run(remote, root, shipper, day, {
                     r["file_id"] for r in reviewed if r["decisao"] != "PERGUNTAR"}))
-                try:
-                    report["indexes_shown"] = note_state.publish(root, remote, shipper)
-                except CycleError:
-                    pass  # Drive did not list the library: the next cycle puts the layer back
+                report["indexes_shown"] = show_states(root, remote, shipper)
         try:
             report["drop_waiting"] = len(remote.list_sources())
         except CycleError:
