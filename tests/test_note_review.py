@@ -16,7 +16,7 @@ import note_review  # noqa: E402
 import note_state  # noqa: E402
 import project_references  # noqa: E402
 from e2_gemini_decide import CUT_NOTICE, NOTICE  # noqa: E402
-from test_drop_here_flow import FlowCase  # noqa: E402
+from test_drop_here_flow import FlowCase, decision  # noqa: E402
 from test_e123_cloud_cycle import PRIOR  # noqa: E402
 
 PRIOR_ID = "0123456789abcdef0123"
@@ -172,6 +172,36 @@ class NoteReviewTests(FlowCase):
         self.assertEqual(self.cycle(), {"checked": 1})
         self.assertEqual(note_state.note_state(self.text()), note_state.VALIDATED + note_state.ADDED_CHECKED)
 
+    def test_note_changed_by_hand_is_not_called_checked_any_more(self) -> None:
+        self.decide_note()
+        self.cycle()
+        master = self.drive.base / note_state.MASTER
+        self.assertIn("- conferida pelo Claude\n", master.read_text(encoding="utf-8"))
+        checked = self.path.read_bytes()
+        self.path.write_bytes(checked + b"\nMinha linha.\n")
+        for _ in range(2):  # also when the changed text is all the cycle has seen
+            self.cycle()
+            self.assertIn("- automática\n", master.read_text(encoding="utf-8"))
+        self.path.write_bytes(checked)
+        self.cycle()
+        self.assertIn("- conferida pelo Claude\n", master.read_text(encoding="utf-8"))
+
+    def test_addition_of_the_cycle_keeps_the_check_only_over_a_checked_text(self) -> None:
+        for edit, shown in ((b"", "- conferida pelo Claude, com acréscimo automático\n"),
+                            (b"\nMinha linha.\n", "- automática\n")):
+            self.setUp()
+            self.decide_note()
+            self.cycle()
+            self.path.write_bytes(self.path.read_bytes() + edit)
+            (self.drop / "a.txt").write_text("A ferramenta anterior exporta tudo em PDF e guarda o que existe.\n")
+            self.decide = lambda item: decision(
+                item, "UPDATE", record_type="TECHNOLOGY", route="02_WEB_DEVELOPMENT/UI_COMPONENTS",
+                target_record_id=PRIOR_ID, record_markdown="TITLE: Prior Tool",
+                claims=[{"text": "Exporta tudo em PDF", "evidence_quote": "ferramenta anterior exporta tudo em PDF"}])
+            self.cycle()
+            self.assertIn("Exporta tudo em PDF", self.text())
+            self.assertIn(shown, (self.drive.base / note_state.MASTER).read_text(encoding="utf-8"))
+
     def test_notice_of_a_cut_reading_stays(self) -> None:
         old = "# T\n\n" + NOTICE + "\n>\n> " + CUT_NOTICE + "\n\nx\n"
         for body in ("# T\n\ny\n", "# T\n\n" + NOTICE + "\n\ny\n"):
@@ -317,6 +347,16 @@ class ProjectNoteReviewTests(NoteReviewTests):
         self.ask(choice="CONFERIDA", text=None)
         self.assertEqual(self.cycle(), {"checked": 1})
         self.assertIn("Texto.\n", self.file.read_text(encoding="utf-8"))
+
+    def test_check_never_replaces_the_word_of_andre_on_a_project_note(self) -> None:
+        path = self.drive.base / project_references.RECEIPTS / f"{self.ITEM}.json"
+        path.write_bytes(json.dumps({**json.loads(path.read_bytes()), "validado_por": "André"}).encode())
+        self.ask(choice="CONFERIDA", text=None)
+        self.assertEqual((self.cycle(), self.states()), ({"checked": 1}, ["DONE"]))
+        self.assertEqual(self.file.read_bytes(), self.OLD.encode())
+        self.assertIn("`Referências/Alfa.md` - validada por André\n",
+                      (self.drive.base / note_state.MASTER).read_text(encoding="utf-8"))
+        self.assertEqual(self.cycle(), {})
 
     def test_version_changed_by_hand_can_be_checked_again(self) -> None:
         self.ask(choice="CONFERIDA", text=None)

@@ -332,7 +332,7 @@ COMMAND = re.compile(r"\b(?:(?:npm|pnpm|yarn|bun) (?:install|i|add|run|create|ex
                      r"claude (?:mcp|plugin)|(?:npx|uvx|curl|wget)(?=\s+(?:-\S+\s+)*\S*[-@/.]))(?:\s+-\S+)*\s+[^\s`]+")
 CODE = re.compile(r"`([^`\n]+)`")
 # What may follow a command written without backticks; any other word is part of it.
-AFTER_COMMAND = re.compile(r"(?:(?<!\S[.,;:)])[ \t]+(?!(?:para|e|ou|no|na|em|com|que|se|depois|antes|to|and|or|in|on|for|with|then|from)(?=[\s.,;:()]|$))"
+AFTER_COMMAND = re.compile(r"(?:(?:(?<=\s\.\.)|(?<!\S[.,;:)]))[ \t]+(?!(?:para|e|ou|no|na|em|com|que|se|depois|antes|to|and|or|in|on|for|with|then|from)(?=[\s.,;:()]|$))"
                            r"(?:[^\s`.,;:()]|\.(?=[\w./\s),;:]|$))[^\s`]*)+", re.IGNORECASE)
 FOLDER = re.compile(r"\s(\.{1,2}/?)$")  # "docker build .": this dot is an argument, not the end of a sentence
 ACCOUNT = re.compile(r"(?<![\w.])@[A-Za-z0-9_.]{3,}")
@@ -357,8 +357,9 @@ def shown(term: str, text: str) -> bool:
     wanted = wanted.rstrip(" .,;:!?/")
     if not wanted:
         return True
-    # A break may fall inside a word of the evidence, but two words are never taken for one.
-    pattern = r"\s+".join(r"\s*".join(re.escape(c) for c in word) for word in wanted.split())
+    # The words of a command stay apart as they are; only the end of a line may fall inside one.
+    inside = r"(?:[ \t]*\n[ \t]*)?" if " " in wanted else r"\s*"
+    pattern = r"\s+".join(inside.join(re.escape(c) for c in word) for word in wanted.split())
     if folder := FOLDER.search(term.strip()):
         pattern += r"\s+" + re.escape(folder[1]) + r"(?![./])"
     return re.search(r"(?<!\w)" + pattern + r"(?![\w-])" if wanted[0].isalnum() else pattern + r"(?![\w-])",
@@ -383,7 +384,7 @@ def foreign_terms(line: str, text: str, *, code: bool = False) -> list[str]:
 
 
 def evidence_text(item: dict) -> str:
-    return " ".join(strings(item["evidence_compact"]))
+    return "\n".join(strings(item["evidence_compact"]))
 
 
 def was_cut(item: dict) -> bool:

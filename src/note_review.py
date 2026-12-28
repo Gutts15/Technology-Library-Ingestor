@@ -214,6 +214,12 @@ class Reviews:
         if not same:
             return self.refuse(sha, "STALE", note_id)
         day = known.get("day", self.day)
+        if (row is not None and choice["decisao"] == "CONFERIDA"
+                and note_state.signed(row.get("validado_por")) == note_state.VALIDATED):
+            # André's word is worth more than a check: the note stays as it is.
+            self.note(sha, "DONE", nota_id=note_id, decisao="CONFERIDA", day=day)
+            self.counts["notes_checked"] += 1
+            return None
         make = library_text if row is None else project_text
         text = make(old.decode("utf-8"), choice, day)
         if text is None:

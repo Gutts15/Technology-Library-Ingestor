@@ -33,6 +33,8 @@ KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*:(.*)$")
 # A name alone or with a date. Any other words ("aguardando validação") are not a validation.
 SIGNED = re.compile(r"(?i)^(claude|andr[ée])(?:,? (?:em )?\d[\d/:. -]*"
                     r"|\s*\((?:conferida com o original )?(?:em )?\d[\d/:. -]*\))?\.?$")
+REVIEWS = "99_INBOX/CURATION/NOTE_REVIEW_RECEIPTS"
+COMMITS = "99_INBOX/CANDIDATES/PRODUCTION_RECOVERY"
 PROJECT_NOTES = "\n## NOTAS EM PASTAS DE PROJETO\n"
 
 
@@ -67,6 +69,28 @@ def note_state(text: str) -> str:
         if match[1].casefold() == "acrescimo" and match[2].strip():
             added.append(match[2].strip().startswith("conferido pelo Claude"))
     return state + ("" if not added else ADDED_CHECKED if all(added) else ADDED)
+
+
+def checked_versions(root: Path) -> set[str]:
+    """SHA-256 of each text the reviewer checked, and of those texts with additions of the cycle.
+
+    Any other text was changed by hand since then: its header still says Claude, but nobody checked it.
+    """
+    good, additions = set(), []
+    for path in (root / REVIEWS).glob("*.json"):
+        row = json.loads(path.read_bytes())
+        if row.get("state") == "DONE" and row.get("after_sha256"):
+            good.add(row["after_sha256"])
+    for path in (root / COMMITS).glob("*/*/receipt.json"):
+        journal = json.loads((path.parent / "journal.json").read_bytes())
+        before = {i["target_path"]: i.get("before_sha256") for i in journal["items"]}
+        additions += [(before.get(i["target_path"]), i["content_sha256"])
+                      for i in json.loads(path.read_bytes())["items"]]
+    size = -1
+    while size != len(good):
+        size = len(good)
+        good |= {after for old, after in additions if old in good}
+    return good
 
 
 def indexes(root: Path) -> list[Path]:
@@ -114,14 +138,19 @@ def project_lines(root: Path, link: str, remote: Any = None, lowered: Any = ()) 
 
 def with_layer(root: Path, path: Path, link: str = "{id}", remote: Any = None, lowered: Any = ()) -> bytes:
     relative = path.relative_to(root).as_posix()
+    checked = checked_versions(root)
     lines = []
     for line in without_layer(path.read_bytes()).decode("utf-8").split("\n"):
         entry = parse_link_entry(line, relative.rsplit("/", 1)[0])
         note = root / entry[3] if entry else None
         if note is not None and note.is_file():
-            text = note.read_text(encoding="utf-8")
+            raw = note.read_bytes()
+            text = raw.decode("utf-8")
             unsure = entry[3] in lowered or header(text).get("record_id") in lowered
-            line += " - " + (AUTOMATIC if unsure else note_state(text))
+            state = AUTOMATIC if unsure else note_state(text)
+            if state.startswith(CHECKED) and hashlib.sha256(raw).hexdigest() not in checked:
+                state = AUTOMATIC  # changed by hand after the check
+            line += " - " + state
         lines.append(line)
     text = "\n".join(lines)
     notes = project_lines(root, link, remote, lowered) if relative == MASTER else []

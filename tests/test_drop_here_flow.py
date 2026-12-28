@@ -342,6 +342,9 @@ class DropHereFlowTests(FlowCase):
                           ("npm install . --force", True), ("npm install pacotelongo", False)):
             self.assertEqual(bool(e2.foreign_terms(
                 line, "npm install pacote ./lib ou npm install . ou npm install pacote\nlongo")), bad, line)
+        for line, bad in (("npm install pacote ./lib", True), ("npm install pacote . /lib", False),
+                          ("npm install ..", False), ("npm install .. --force", True)):
+            self.assertEqual(bool(e2.foreign_terms(line, "npm install pacote . /lib ou npm install .. e fim")), bad, line)
 
     def test_nothing_new_points_at_the_note(self) -> None:
         (self.drop / "a.txt").write_text("A ferramenta anterior guarda o que existe, como sempre.\n")
