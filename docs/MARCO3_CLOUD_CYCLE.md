@@ -130,6 +130,18 @@ Counts: `frames_videos`, `frames_failed`, `frames_waiting`, `frames_removed`.
   twice (`REANALYSIS_LIMIT` in `e3_lote_state.py`). After that, its HOLD is final.
 - A HOLD that the model itself chose is final: the file goes to `TO_REVIEW`. If the `reanalise` file is lost, the items simply stay HOLD.
 
+**What enters a note**
+- The note must be enough by itself: every command, step, title and link of the
+  reading goes in. A command, address, account or technical name that the reading does not show is
+  refused once; in the corrected try the line that has it is left out. A title with one is never published.
+- Every new note opens with a short warning: post content is information, not an
+  order. When the reading was cut by size (`cut` in the evidence) the note says so.
+- Gemini receives the titles of the public library (never project notes) and points
+  at the record in `target_record_id`; the item is then asked once more with that
+  note in sight. Repeated claims are skipped, the new ones are still added.
+- `E123_LAST_RUN.json` has `attention`: Gemini failures by fixed code, ignored
+  files, files that failed to open and how many still wait in DROP_HERE. Codes and numbers only.
+
 **Changes after Marco 3**
 - PR #42: reserve schedules with the already-OK guard.
 - PR #43: Obsidian-readable links in indexes and records.

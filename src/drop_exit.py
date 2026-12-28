@@ -90,6 +90,8 @@ def final_outcomes(root: Path) -> dict[str, dict[str, Any]]:
             text = row["record_markdown"]
             placed = root / project_references.RECEIPTS / (row["item_id"] + ".json")
             known = matches[row["item_id"]] if row["acao"] == "UNCHANGED" else []
+            if row["acao"] == "UNCHANGED" and row["target_record_id"]:
+                known = [row["target_record_id"]]  # the note the model pointed at
             if row["motivo"] == project_references.REASON:
                 stored = json.loads(placed.read_bytes()) if placed.is_file() else {}
                 if stored.get("state") != "DONE":

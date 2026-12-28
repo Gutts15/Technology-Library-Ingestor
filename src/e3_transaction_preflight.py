@@ -21,7 +21,8 @@ from candidate_canonical_index_rebuild import build_index_plan
 from candidate_validator import normalize_title, parse_master_index
 from candidate_transaction_plan import TRANSACTION_PLAN_VERSION
 from e1_lote_prepare import LOTES, Storage, clean_origin
-from e2_gemini_decide import DecisionError, lot_digest, strict_json, validate_lote, validate_model_output
+from e2_gemini_decide import (
+    CUT_NOTICE, DecisionError, lot_digest, strict_json, validate_lote, validate_model_output, was_cut)
 from library_index_build import local_record_paths, markdown_link, planned_indexes, validate_record
 
 MAX_DECISIONS_BYTES = 400 * 1024
@@ -88,12 +89,12 @@ def append_verified_claims(original: bytes, claims: list[dict]) -> bytes:
                 or any(ord(ch) < 32 for ch in claim_text + evidence)):
             raise PreflightError("update_claim_unsafe")
         key = normalize_title(claim_text)
-        if key in seen:
-            raise PreflightError("update_duplicate_claim")
+        if key in seen or key in normalize_title(prior):
+            continue  # already there: only what is new is added
         seen.add(key)
-        if key in normalize_title(prior):
-            raise PreflightError("update_claim_already_present")
         additions.append(f"- {claim_text} (Evidence excerpt: \"{evidence}\")")
+    if not additions:
+        raise PreflightError("update_claim_already_present")
     joined = prior.rstrip("\n") + "\n\n## EVIDENCE ADDITIONS\n" + "\n".join(additions) + "\n"
     output = joined.encode("utf-8")
     if len(output) > 128 * 1024:
@@ -297,6 +298,8 @@ def compile_transaction(root: Path, raw_lote: bytes, lot_relative: str,
             # quote-grounded claims beneath the original canonical bytes.
             raw = append_verified_claims(original, decision["claims"])
             raw = add_origin(raw, item.get("origin"), action=action)
+            if was_cut(item):
+                raw = raw.rstrip(b"\n") + ("\n- " + CUT_NOTICE + "\n").encode("utf-8")
             base_sha = checksum(original)
             condition = "EXACT_BASE_SHA"
         raw = append_record_links(raw, record, item["matches"], inventory)

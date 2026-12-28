@@ -123,14 +123,14 @@ class TestE2(unittest.TestCase):
             e2.build_decision_file(self.store.read(path), "2026-10-27/lote.json",
                                    {"decisoes": [row]})
 
-    def test_update_to_unmatched_id_is_blocked(self):
+    def test_update_to_a_malformed_id_is_blocked(self):
         target = "b" * 20
         lote, path = self.fixture(matches=[{"record_id": target}])
         item_id = lote["itens"][0]["item_id"]
         row = self.decision(item_id, action="UPDATE", reason=None, confianca=0.9,
                             record_type="TECHNOLOGY", route="02_WEB_DEVELOPMENT/UI_COMPONENTS",
-                            target_record_id="c" * 20,
-                            record_markdown="RECORD_ID: " + ("c" * 20) +
+                            target_record_id="not-an-id",
+                            record_markdown="RECORD_ID: not-an-id" +
                             "\nTYPE: TECHNOLOGY\nSTATUS: TEST\nDOMAIN: 02_WEB_DEVELOPMENT\nCATEGORY: UI_COMPONENTS\n",
                             claims=[{"text": "One claim", "evidence_quote": "React UI components"}])
         with self.assertRaisesRegex(e2.DecisionError, "update_target_invalid"):
@@ -218,6 +218,71 @@ class TestE2(unittest.TestCase):
                 with patch.object(e2, "ask_gemini", side_effect=e2.DecisionError(code)):
                     self.assertEqual(e2.decide(self.store, api_key="k", apply=True), (1, 1))
                 self.assertTrue((self.root / LOTES / "2026-10-27/reanalise.json").exists())
+
+
+class NoteContentTests(unittest.TestCase):
+    """Only what was read enters a note, and what was read enters whole."""
+
+    READ = ["Passo 1: npx react-bits@latest add Card", "Repo: github.com/acme/react-bits", "Use o VidRush"]
+
+    def item(self, **reading):
+        return {"item_id": "a" * 20, "kind": "image", "matches": [],
+                "evidence_compact": {"evidence": {"reading": {"visible_text": self.READ, **reading}}}}
+
+    def answer(self, body, **changes):
+        return {"decisoes": [{"item_id": "a" * 20, "acao": "CREATE", "motivo": None, "confianca": 0.9,
+                "record_type": "SOURCE", "route": "SOURCES/UI", "target_record_id": None,
+                "record_markdown": "TITLE: Cartões\n# Cartões\n\n## SUMMARY\nResumo.\n\n## HOW TO USE\n" + body,
+                "claims": [{"text": "Fato", "evidence_quote": "npx react-bits@latest add Card"}], **changes}]}
+
+    def note(self, body, *, last=False, **reading):
+        return e2.single_decision(self.item(**reading), self.answer(body), [], {}, last=last)["record_markdown"]
+
+    def test_what_was_read_stays_exactly(self):
+        body = ("1. Rode `npx react-bits@latest add Card`\n2. Veja https://github.com/acme/react-bits.\n"
+                "3. Abra o VidRush, sem YouTube nem planos e/ou custos de 2026.\n```\nnpx react-bits@latest add Card\n```")
+        self.assertIn(body, self.note(body))
+
+    def test_what_was_not_read_is_refused_then_left_out(self):
+        for line in ("Rode `npm install react-bits`", "Rode npm install react-bits agora", "Veja github.com/acme/other",
+                     "Veja https://github.com/acme/react", "Siga @acme.dev", "Repositório other-org/react-bits",
+                     "Combine com o SuperTool", "Modelo GPT-9", "```\nrm -rf pasta\n```"):
+            with self.subTest(line=line):
+                with self.assertRaisesRegex(e2.DecisionError, "term_not_in_evidence"):
+                    self.note("Passo bom.\n" + line)
+                text = self.note("Passo bom.\n" + line, last=True)
+                self.assertIn("Passo bom.", text)
+                self.assertNotIn(line.strip("`\n"), text)
+
+    def test_title_not_read_is_never_published(self):
+        answer = self.answer("Passo bom.")
+        answer["decisoes"][0]["record_markdown"] = "TITLE: SuperTool\n# SuperTool\n\n## SUMMARY\nResumo.\n"
+        with self.assertRaisesRegex(e2.DecisionError, "term_not_in_evidence"):
+            e2.single_decision(self.item(), answer, [], {}, last=True)
+
+    def test_every_new_note_carries_the_warning_and_a_cut_reading_is_told(self):
+        text = self.note("Passo bom.")
+        self.assertIn("# Cartões\n\n" + e2.NOTICE, text)
+        self.assertNotIn(e2.CUT_NOTICE, text)
+        self.assertIn(e2.CUT_NOTICE, self.note("Passo bom.", cut="sim"))
+
+    def test_update_only_to_a_record_the_model_was_shown(self):
+        record = {"record_type": "TECHNOLOGY", "title": "React Bits", "domain": "02_WEB", "category": "UI"}
+        answer = self.answer("", acao="UPDATE", target_record_id="b" * 20)
+        got = e2.single_decision(self.item(), answer, [], {"b" * 20: record})
+        self.assertEqual((got["target_record_id"], got["route"]), ("b" * 20, "02_WEB/UI"))
+        with self.assertRaises(e2.DecisionError):
+            e2.single_decision(self.item(), answer, [], {"c" * 20: record})
+
+    def test_titles_reach_the_prompt_closest_first_within_the_budget(self):
+        records = {f"{i:020x}": {"record_id": f"{i:020x}", "title": f"Assunto {i} " + "x" * 60} for i in range(300)}
+        records["f" * 20] = {"record_id": "f" * 20, "title": "Zebra VidRush"}
+        titles = e2.titles_for(self.item(), records)
+        self.assertEqual(next(iter(titles)), "f" * 20)
+        self.assertLess(len(titles), 300)
+        self.assertLessEqual(len(encode(titles)), e2.MAX_TITLES_BYTES)
+        prompt = e2.build_prompt({**self.item(), "library_titles": titles})
+        self.assertEqual(prompt["library_titles"], titles)
 
 
 class ModelHttpTests(unittest.TestCase):

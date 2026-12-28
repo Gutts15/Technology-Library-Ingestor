@@ -218,9 +218,13 @@ class DropHereFlowTests(FlowCase):
         def down(parts, count):
             raise media_reader.ReaderError("model_quota_blocked")
 
+        e2.HOLD_CODES.clear()  # outside the tests, one process runs one cycle
         good, self.answers = self.answers, down
         r = self.run_cycle("2026-12-28")
         self.assertEqual((r["drop_remaining"], r["exit_trash"], self.left()), (1, 0, ["a.jpg"]))
+        attention = cycle._attention(None, r)
+        self.assertEqual((attention["gemini_failures"], attention["waiting_in_drop_here"]),
+                         ({"model_quota_blocked": 1}, 1))
         self.assertFalse((self.drive.base / cycle.e1_source_prepare.ATTEMPTS).exists())
         self.answers = good
         self.assertEqual(self.run_cycle("2026-12-28")["records_created"], 1)
@@ -271,6 +275,35 @@ class DropHereFlowTests(FlowCase):
         self.decide = ask
         r = self.run_cycle("2026-12-28")
         self.assertEqual((r["records_created"], r["e3"], self.left()), (2, {"COMMITTED_RELEASED": 1}, []))
+
+    def test_repeated_subject_improves_the_note_it_points_at(self) -> None:
+        prior = "0123456789abcdef0123"
+        (self.drop / "a.txt").write_text("A ferramenta anterior exporta tudo em PDF e guarda o que existe.\n")
+        asked = []
+
+        def ask(item):
+            asked.append((item.get("library_titles"), item.get("existing_note")))
+            return decision(item, "UPDATE", record_type="TECHNOLOGY", route="02_WEB_DEVELOPMENT/UI_COMPONENTS",
+                            target_record_id=prior, record_markdown="TITLE: Prior Tool",
+                            claims=[{"text": t, "evidence_quote": "ferramenta anterior exporta tudo em PDF"}
+                                    for t in ("Prior Tool retains existing knowledge.", "Exporta tudo em PDF")])
+
+        self.decide = ask
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["records_updated"], r["records_created"], self.left()), (1, 0, []))
+        self.assertEqual([titles for titles, _ in asked], [{prior: "Prior Tool"}] * 2)
+        self.assertIsNone(asked[0][1])
+        self.assertIn("retains existing knowledge", asked[1][1])  # second look, with the note in sight
+        note = (self.drive.base / PRIOR).read_text(encoding="utf-8")
+        self.assertIn("- Exporta tudo em PDF", note)
+        self.assertEqual(note.count("retains existing knowledge"), 1)  # the repeated claim did not stop the new one
+
+    def test_nothing_new_points_at_the_note(self) -> None:
+        (self.drop / "a.txt").write_text("A ferramenta anterior guarda o que existe, como sempre.\n")
+        self.decide = lambda item: decision(item, "UNCHANGED", "NO_NEW_INFORMATION",
+                                            target_record_id="0123456789abcdef0123")
+        self.run_cycle("2026-12-28")
+        self.assertEqual((self.analyzed(), self.receipts()[0]["record_id"]), (["a.txt"], "0123456789abcdef0123"))
 
     def test_missing_place_is_created(self) -> None:
         (self.drop / "a.txt").write_text("Ferramenta Alfa faz agentes de IA em Python.\n")
@@ -963,6 +996,8 @@ class ReaderAnswerTests(unittest.TestCase):
         got = media_reader.validate({"posts": [post]}, 1)[0][1]
         self.assertLessEqual(len(media_reader.encode(got)), media_reader.MAX_READING_BYTES)
         self.assertTrue(got["about"] and got["speech"] and got["visible_text"])
+        self.assertEqual(got["cut"], media_reader.CUT)
+        self.assertNotIn("cut", media_reader.validate({"posts": [self.POST]}, 1)[0][1])
 
     def test_request_stays_under_the_provider_limit(self) -> None:
         with self.assertRaisesRegex(media_reader.ReaderError, "media_request_oversize"):
