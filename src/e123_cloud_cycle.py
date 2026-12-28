@@ -73,6 +73,7 @@ MIRROR_FILTER = [
     "+ /" + project_references.RECEIPTS + "/**",
     "+ /" + review_frames.RECEIPTS + "/**",
     "+ /" + note_review.RECEIPTS + "/**",
+    "+ /" + note_state.VALIDATIONS + "/**",
     "+ /99_INBOX/READY_FOR_ANALYSIS/*/evidence-summary.json",
     "- **",
 ]

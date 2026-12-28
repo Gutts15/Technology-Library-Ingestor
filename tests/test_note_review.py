@@ -196,7 +196,7 @@ class NoteReviewTests(FlowCase):
         self.assertIn("- validada por André, com acréscimo conferido pelo Claude\n", master.read_text(encoding="utf-8"))
         self.path.write_bytes(self.path.read_bytes() + b"\nOutra linha.\n")
         self.cycle()
-        self.assertIn("- validada por André, com acréscimo automático\n", master.read_text(encoding="utf-8"))
+        self.assertIn(") [REFERENCE] - automática\n", master.read_text(encoding="utf-8"))
 
     def test_note_changed_by_hand_is_not_called_checked_any_more(self) -> None:
         self.decide_note()
@@ -227,6 +227,67 @@ class NoteReviewTests(FlowCase):
             self.cycle()
             self.assertIn("Exporta tudo em PDF", self.text())
             self.assertIn(shown, (self.drive.base / note_state.MASTER).read_text(encoding="utf-8"))
+
+    def sign(self, line: str | None) -> None:
+        kept = [x for x in self.text().split("\n") if not x.startswith("validado_por:")]
+        if line:
+            kept.insert(1, "validado_por: " + line)
+        self.path.write_bytes("\n".join(kept).encode())
+
+    def shown(self) -> str:
+        master = (self.drive.base / note_state.MASTER).read_text(encoding="utf-8")
+        line, = [x for x in master.split("\n") if ") [REFERENCE] - " in x]
+        return line.partition(") [REFERENCE] - ")[2]
+
+    def test_validated_note_that_changes_is_automatic_until_andre_signs_again(self) -> None:
+        self.sign("André")
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.VALIDATED)
+        signed = self.path.read_bytes()
+        self.path.write_bytes(signed + b"\nOutra linha.\n")
+        for _ in range(2):
+            self.cycle()
+            self.assertEqual(self.shown(), note_state.AUTOMATIC)
+        self.path.write_bytes(signed)  # the text he validated came back
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.VALIDATED)
+        self.path.write_bytes(signed + b"\nOutra linha.\n")
+        self.sign("André (2027-01-05)")
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.VALIDATED)
+        self.path.write_bytes(self.path.read_bytes() + b"\nMais uma.\n")
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.AUTOMATIC)
+        for line, shown in ((None, note_state.AUTOMATIC), ("André (2027-01-05)", note_state.VALIDATED)):
+            self.sign(line)  # taken off, seen by a cycle, and written again
+            self.cycle()
+            self.assertEqual(self.shown(), shown)
+
+    def test_check_of_a_changed_note_is_not_said_as_the_word_of_andre(self) -> None:
+        self.sign("André")
+        self.cycle()
+        self.path.write_bytes(self.path.read_bytes() + b"\nOutra linha.\n")
+        self.decide_note()
+        self.assertEqual(self.cycle(), {"checked": 1})
+        self.assertEqual((self.shown(), note_state.note_state(self.text())), (note_state.CHECKED, note_state.CHECKED))
+        self.assertIn("Outra linha.", self.text())
+
+    def test_work_of_the_cycle_keeps_the_validation(self) -> None:
+        self.sign("André")
+        self.cycle()
+        (self.drop / "a.txt").write_text("A ferramenta anterior exporta tudo em PDF e guarda o que existe.\n")
+        self.decide = lambda item: decision(
+            item, "UPDATE", record_type="TECHNOLOGY", route="02_WEB_DEVELOPMENT/UI_COMPONENTS",
+            target_record_id=PRIOR_ID, record_markdown="TITLE: Prior Tool",
+            claims=[{"text": "Exporta tudo em PDF", "evidence_quote": "ferramenta anterior exporta tudo em PDF"}])
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.VALIDATED + note_state.ADDED)
+        self.decide_note()
+        self.assertEqual(self.cycle(), {"checked": 1})
+        self.assertEqual(self.shown(), note_state.VALIDATED + note_state.ADDED_CHECKED)
+        self.path.write_bytes(self.path.read_bytes() + b"\nOutra linha.\n")
+        self.cycle()
+        self.assertEqual(self.shown(), note_state.AUTOMATIC)
 
     def test_notice_of_a_cut_reading_stays(self) -> None:
         old = "# T\n\n" + NOTICE + "\n>\n> " + CUT_NOTICE + "\n\nx\n"

@@ -105,12 +105,11 @@ def with_kept(old: str, body: str, headings: tuple[str, ...]) -> str:
     return body + "\n"
 
 
-def library_text(old: str, choice: dict, day: str) -> str | None:
+def library_text(old: str, choice: dict, day: str, validated: bool) -> str | None:
     lines = old.split("\n")
     end = 0
     while end < len(lines) and note_state.KEY_LINE.match(lines[end]):
         end += 1
-    validated = note_state.note_state(old).startswith(note_state.VALIDATED)
     keep = validated and choice["decisao"] == "CONFERIDA"
     drop = {"acrescimo"} if keep else {"acrescimo", "validado_por"}
     head = [x for x in lines[:end] if x.split(":", 1)[0].strip().casefold() not in drop]
@@ -223,8 +222,10 @@ class Reviews:
             self.note(sha, "DONE", nota_id=note_id, decisao="CONFERIDA", day=day)
             self.counts["notes_checked"] += 1
             return None
-        make = library_text if row is None else project_text
-        text = make(old.decode("utf-8"), choice, day)
+        if row is None:
+            text = library_text(old.decode("utf-8"), choice, day, note_state.still_validated(self.root, old))
+        else:
+            text = project_text(old.decode("utf-8"), choice, day)
         if text is None:
             return self.refuse(sha, "INVALID", note_id)
         new = text.encode("utf-8")

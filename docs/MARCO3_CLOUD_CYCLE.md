@@ -145,6 +145,11 @@ Counts: `frames_videos`, `frames_failed`, `frames_waiting`, `frames_removed`.
   it was read), MISSING or SUPERSEDED. The newest decision wins; an unread one stops
   this step only. Counts are `notes_*` in the report.
 - To undo one correction: send another CORRIGIR with the text kept in `NOTE_VERSIONS`.
+- A note validated by its owner keeps that state only while its text is the one validated.
+  `NOTE_VALIDATIONS/<record_id>.json` holds the SHA-256 of that text, taken when a cycle first
+  sees the signature. Additions and checks of the cycle itself keep the validation; any other
+  change makes the note automatic until the owner signs again with another line, such as a new
+  date. An edit made between the signature and the next cycle is taken as part of the signed text.
 
 **Reanalysis of unusable Gemini answers**
 - A refused answer (broken contract, quote not found, title already taken) gets one
