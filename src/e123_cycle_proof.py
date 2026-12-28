@@ -128,6 +128,9 @@ def main() -> int:
             # once in cycle 2; nothing else may be decided again.
             retry = e2_gemini_decide.HOLD_CODES.get(e2_gemini_decide.REANALYSIS_CODE, 0)
             r2 = cycle.run_cycle(Path(temp) / "m2", remote, coordinator, day=today.isoformat(), **live)
+            # What the model answered in cycle 1 came back from Drive, the same bytes.
+            kept = [{p.name: p.read_bytes() for p in (Path(temp) / m / e2_gemini_decide.ANSWERS).glob("*.json")}
+                    for m in ("m1", "m2")]
             analyzed = remote.ids(drop_exit.ANALYZED_FOLDER)
             r3 = cycle.run_cycle(Path(temp) / "m3", remote, coordinator,
                                  day=(today + timedelta(days=drop_exit.ANALYZED_DAYS + 1)).isoformat(), **live)
@@ -166,6 +169,8 @@ def main() -> int:
             "analyzed_expired": len(analyzed) > 0 and r3["expired"] == len(analyzed) and analyzed <= expired,
             "picture_read": picture_read,
             "cycle1_decided": r1["e2_written"] == 1 and r1["e2_decisions"] >= 1,
+            "answers_kept": r1["e2_answers_saved"] >= 1 and len(kept[0]) == 1
+            and kept[0].items() <= kept[1].items(),
             "cycle1_settled": set(r1["e3"]) <= {"COMMITTED_RELEASED", "NO_WRITE_SETTLED"} and settled == 1,
             "cycle2_idempotent": (r2["e1_extracted"], r2["drop_new"]) == (0, 0) and (
                 (r2["e2_decisions"], r2["e3"]) == (0, {}) if retry == 0 else

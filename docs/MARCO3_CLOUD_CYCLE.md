@@ -171,6 +171,11 @@ Counts: `frames_videos`, `frames_failed`, `frames_waiting`, `frames_removed`.
 - Gemini receives the titles of the public library (never project notes) and points
   at the record in `target_record_id`; the item is then asked once more with that
   note in sight. Repeated claims are skipped, the new ones are still added.
+- Each Gemini answer is saved when it arrives, in `99_INBOX/CURATION/E2_ANSWERS` (private, one
+  file per lot). If the service fails halfway, the next cycle asks only what is missing. The lot is
+  still decided whole or not at all, a saved answer passes every check again, and it is used only
+  for the exact same request of the same lot. When something other than the model service or Drive
+  stops the lot, its saved answers are dropped. `e2_answers_saved` / `e2_answers_reused` count them.
 - `E123_LAST_RUN.json` has `attention`: Gemini failures by fixed code, ignored
   files, files that failed to open and how many still wait in DROP_HERE. Codes and numbers only.
 
