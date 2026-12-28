@@ -178,11 +178,11 @@ class RcloneRemote:
             with tempfile.TemporaryDirectory(prefix="tl-texts-") as temp:
                 names, there = Path(temp) / "names.txt", Path(temp) / "files"
                 names.write_text("".join(r["path"] + "\n" for r in bare), encoding="utf-8")
-                self._run(["copy", self.base + folder, str(there), "--files-from-raw", str(names),
-                           "--stats", "0"], timeout=300)
+                copied = self._run(["copy", self.base + folder, str(there), "--files-from-raw", str(names),
+                                    "--stats", "0"], timeout=300)
                 for row in bare:
                     raw = (there / row["path"]).read_bytes() if (there / row["path"]).is_file() else None
-                    if raw is not None and len(raw) == row["size"]:
+                    if copied.returncode == 0 and raw is not None and len(raw) == row["size"]:
                         row["sha256"] = hashlib.sha256(raw).hexdigest()
                     else:
                         row["unread"] = True

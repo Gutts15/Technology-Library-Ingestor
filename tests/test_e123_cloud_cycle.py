@@ -488,7 +488,7 @@ class LastRunTests(unittest.TestCase):
 class ListTextsTests(unittest.TestCase):
     """Files made by the reviewer's app come without a hash in Drive's listing."""
 
-    def listed(self, copied: bytes | None) -> list:
+    def listed(self, copied: bytes | None, code: int = 0) -> list:
         remote = cycle.RcloneRemote("tl:")
         rows = [{"Path": "a.json", "Size": 5, "Hashes": {"sha256": "a" * 64}, "ID": "1", "ModTime": "t"},
                 {"Path": "b.json", "Size": 5, "ID": "2", "ModTime": "t"},
@@ -502,7 +502,7 @@ class ListTextsTests(unittest.TestCase):
             if copied is not None:
                 Path(args[2]).mkdir()
                 (Path(args[2]) / "b.json").write_bytes(copied)
-            return subprocess.CompletedProcess(args, 0, b"", b"")
+            return subprocess.CompletedProcess(args, code, b"", b"")
 
         remote._run = run
         out = [r["sha256"] or r.get("unread", False) for r in remote.list_texts("folder", 100)]
@@ -515,6 +515,7 @@ class ListTextsTests(unittest.TestCase):
     def test_file_that_did_not_come_whole_is_unread(self) -> None:
         self.assertEqual(self.listed(None), ["a" * 64, True, False])
         self.assertEqual(self.listed(b"123"), ["a" * 64, True, False])
+        self.assertEqual(self.listed(b"12345", code=1), ["a" * 64, True, False])  # the copy itself failed
 
 
 if __name__ == "__main__":

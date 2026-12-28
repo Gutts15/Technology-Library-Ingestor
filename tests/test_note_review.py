@@ -115,6 +115,13 @@ class NoteReviewTests(FlowCase):
         with patch.object(self.drive, "list_texts", lost):
             self.assertEqual((self.cycle(), self.states()), ({"unread": 1}, []))
 
+    def test_newest_decision_read_back_empty_never_lets_an_older_one_act(self) -> None:
+        self.decide_note("a", "CORRIGIR", NEW)
+        self.decide_note("b")
+        real = self.drive.read
+        with patch.object(self.drive, "read", side_effect=lambda rel: b"" if rel.endswith("/b.json") else real(rel)):
+            self.assertEqual((self.cycle(), self.states()), ({"unread": 1}, []))
+
     def test_edit_made_during_the_cycle_is_never_written_over(self) -> None:
         self.decide_note(choice="CORRIGIR", text=NEW)
         real = self.drive.read

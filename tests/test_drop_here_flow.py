@@ -618,6 +618,15 @@ class ReviewDecisionTests(FlowCase):
         self.assertEqual((r["review_unread"], r["review_unused"], self.states()), (1, 0, []))
         self.assertTrue(self.waiting.is_file())
 
+    def test_newest_decision_read_back_empty_never_lets_an_older_one_act(self) -> None:
+        self.decide_file("a", "SEM_USO")
+        self.decide_file("b", "PERGUNTAR")
+        real = self.drive.read
+        with patch.object(self.drive, "read", lambda rel: b"" if rel.endswith("/b.json") else real(rel)):
+            r = self.run_cycle("2026-12-28")
+        self.assertEqual((r["review_unread"], r["review_unused"], self.states()), (1, 0, []))
+        self.assertTrue(self.waiting.is_file())
+
     def test_two_decisions_with_one_name_suspend_that_file_only(self) -> None:
         self.decide_file("a", "SEM_USO")
         self.decide_file(self.file_id, "PERGUNTAR")

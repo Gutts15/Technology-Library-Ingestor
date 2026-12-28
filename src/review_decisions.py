@@ -168,7 +168,8 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
             break  # the rest is older and waits
         reads += known.get("state") != "PLANNED"  # a started move is always looked at again
         raw = remote.read(DECISIONS + "/" + row["path"]) if row["size"] <= MAX_DECISION_BYTES else b""
-        if not isinstance(raw, bytes) or (raw and hashlib.sha256(raw).hexdigest() != sha):
+        if not isinstance(raw, bytes) or (
+                row["size"] <= MAX_DECISION_BYTES and hashlib.sha256(raw).hexdigest() != sha):
             # It may be the newest word about any of the files: decide nothing now.
             counts["review_unread"] += 1
             return [], counts
