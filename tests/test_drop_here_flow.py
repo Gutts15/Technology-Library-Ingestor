@@ -486,7 +486,7 @@ class VisualOriginalTests(FlowCase):
         self.assertEqual((path.read_bytes(), self.drive._id(path)), (raw, identity))
         self.assertEqual((self.left(), self.trash()), ([], []))
         note, = self.notes()
-        self.assertIn(f"/file/d/{identity}/view", note.read_text(encoding="utf-8"))
+        self.assertIn(f"{self.NAME}: {identity}", note.read_text(encoding="utf-8"))
         receipt, = self.receipts()
         self.assertEqual((receipt["state"], receipt["destination"]), ("DONE", "KEEP"))
         self.assertNotIn(self.NAME, self.visual_prompts[0])
@@ -513,6 +513,7 @@ class VisualOriginalTests(FlowCase):
         game = "folder-of-a-game-0000001"
         self.drive.write(project_references.MAP, json.dumps({
             "schema_version": 1, "projects": [{"key": "P01", "folder_id": game, "about": "a game"}],
+            "file_link": "https://example.com/f/{id}/view",
             "books": {"folder_id": "folder-of-books-00000001"}}).encode())
         answer = lambda prompt, key: {"destinations": [  # noqa: E731
             {"item_id": n["item_id"], "destination": "P01", "confidence": 1} for n in prompt["notes"]]}
@@ -520,7 +521,7 @@ class VisualOriginalTests(FlowCase):
             r = self.run_cycle("2026-12-28")
         self.assertEqual((r["refs_project"], r["exit_kept"], r["exit_unconfirmed"]), (1, 1, 0))
         note, = (self.drive.base.parent / "projects" / game).rglob("*.md")
-        self.assertIn(self.drive._id(self.kept()[0]), note.read_text(encoding="utf-8"))
+        self.assertIn(f"https://example.com/f/{self.drive._id(self.kept()[0])}/view", note.read_text(encoding="utf-8"))
 
     def test_interrupted_move_is_finished_by_the_next_cycle(self) -> None:
         self.visual = (True, 1)

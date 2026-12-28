@@ -8,6 +8,8 @@ is also the mark the exit reads: with it the file is moved to one folder, whole
 and uncompressed; without it the file goes to the trash as before.
 
 The link uses the file's Drive ID, so it still opens after a move or a rename.
+Its format is private configuration (file_link in the project map); without it
+the note has the name and the ID.
 No answer or a doubtful one keeps the original: space is cheap, a loss is not.
 """
 from __future__ import annotations
@@ -57,13 +59,14 @@ def only_text(items: list[dict], api_key: str | None, counts: dict[str, int]) ->
     return set()
 
 
-def mark(items: list[dict], decisions: list[dict], api_key: str | None, counts: dict[str, int]) -> list[dict]:
+def mark(items: list[dict], decisions: list[dict], api_key: str | None, counts: dict[str, int],
+         link: str = "{id}") -> list[dict]:
     written = {d["item_id"] for d in decisions if d["acao"] in {"CREATE", "UPDATE"}}
     asked = [i for i in items if i["item_id"] in written and i.get("kind") in KINDS and i.get("origin")]
     if not asked:
         return decisions
     plain = only_text(asked, api_key, counts)
-    links = {i["item_id"]: [f"- {o['name']}: https://drive.google.com/file/d/{o['file_id']}/view"
+    links = {i["item_id"]: [f"- {o['name']}: {link.replace('{id}', o['file_id'])}"
                             for o in i["origin"] if FILE_ID.fullmatch(o["file_id"])]
              for i in asked if i["item_id"] not in plain}
     output = []

@@ -64,6 +64,15 @@ def load_map(remote: Any) -> dict[str, dict[str, str]]:
     return rows
 
 
+def load_link(remote: Any) -> str:
+    """How a Drive file is opened by ID, kept with the map because it is private."""
+    raw = remote.read(MAP)
+    link = json.loads(raw).get("file_link", "{id}") if raw else "{id}"
+    if not isinstance(link, str) or link.count("{id}") != 1 or len(link) > 200 or "\n" in link:
+        raise ProjectReferenceError("project_map_invalid")
+    return link
+
+
 def ask(prompt: dict, api_key: str) -> Any:
     wait = e2._last_call[0] + e2.MIN_CALL_GAP_SECONDS - time.monotonic()
     if wait > 0:
@@ -93,7 +102,7 @@ def file_name(title: str, item_id: str) -> str:
 class References:
     def __init__(self, root: Path, remote: Any, shipper: Any, api_key: str | None) -> None:
         self.root, self.remote, self.shipper, self.api_key = root, remote, shipper, api_key
-        self.map = load_map(remote)
+        self.map, self.link = load_map(remote), load_link(remote)
         self.counts = {"refs_project": 0, "refs_books": 0, "refs_not_asked": 0,
                        "visual_marked": 0, "visual_not_asked": 0}
 
@@ -130,7 +139,7 @@ class References:
         return {}  # the library is the safe place
 
     def separate(self, items: list[dict], decisions: list[dict]) -> list[dict]:
-        decisions = visual_originals.mark(items, decisions, self.api_key, self.counts)
+        decisions = visual_originals.mark(items, decisions, self.api_key, self.counts, self.link)
         notes = [d for d in decisions if d["acao"] == "CREATE"]
         if not self.map or not notes:
             return decisions
