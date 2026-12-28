@@ -356,6 +356,7 @@ class DropHereFlowTests(FlowCase):
                            ("pip install requests", "pip install requests!=2.32.0"),
                            ("npm install react --prefix /", "npm install react --prefix /tmp"),
                            ("npm install react --prefix ~/", "npm install react --prefix ~/tmp"),
+                           ("npm install ../.. --force", "npm install ../.."),
                            ("npm install ../..", "npm install .."), ("npm install ..", "npm install ../.."),
                            ("npm install react", "npm install react,vue"), ("npm install react", "npm install react~18")):
             self.assertTrue(e2.foreign_terms(line, seen), line)
