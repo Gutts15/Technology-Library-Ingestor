@@ -13,8 +13,10 @@ REVIEW_DECISIONS and this cycle is what acts on it:
 
 The file in TO_REVIEW is never opened or sent anywhere. The newest decision about
 a file wins, even after it was applied or refused; it counts only for the file as
-it was then, so a file changed after its decision, or since this cycle put it there, waits for a new one. Receipts are named by the decision's own SHA-256, so nothing is
-applied twice; PLANNED is written before a move and DONE after it was seen.
+it was then, so a file changed after its decision, or since this cycle put it
+there, waits for a new one. Receipts are named by the decision's own SHA-256, so
+nothing is applied twice; OPEN remembers what a decision is about, PLANNED is
+written before a move and DONE after it was seen.
 """
 from __future__ import annotations
 
@@ -91,11 +93,22 @@ def arrived(root: Path) -> dict[str, str]:
     """Bytes of the files this cycle itself put in TO_REVIEW."""
     rows = [json.loads(p.read_bytes()) for p in (root / drop_exit.EXITS).glob("*.json")]
     rows.sort(key=lambda r: r.get("day", ""))  # the last arrival counts
-    return {r["file_id"]: r["sha256"] for r in rows if r["destination"] == drop_exit.TO_REVIEW}
+    return {r["file_id"]: r["sha256"] for r in rows if r["destination"] == drop_exit.TO_REVIEW and r["state"] == "DONE"}
 
 
 def changed(file: dict, decision: dict, before: dict[str, str]) -> bool:
     return file["mtime"] > decision["mtime"] or before.get(file["id"], file["sha256"]) != file["sha256"]
+
+
+def idle(choice: dict, mtime: Any, files: dict, before: dict[str, str]) -> str | None:
+    """Why a decision has nothing to do now, as the name of its count."""
+    if choice["decisao"] == "PERGUNTAR":
+        return "review_asked"
+    if choice["file_id"] not in files:
+        return "review_missing"
+    if changed(files[choice["file_id"]], {"mtime": mtime}, before):
+        return "review_stale"
+    return None
 
 
 def receipt(root: Path, sha: str) -> dict[str, Any]:
@@ -121,7 +134,10 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
     """Newest open decision of each file; SERVE texts are stored as evidence."""
     counts = {"review_" + key: 0 for key in COUNTS}
     listed = remote.list_decisions()
+    if not listed:
+        return [], counts
     names = [r["path"] for r in listed]
+    files, before = waiting(remote), arrived(root)
     newest: dict[str, dict] = {}
     seen: set[str | None] = set()  # files whose newest word was already found: older ones never act
     reads = 0
@@ -132,9 +148,16 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
             seen.add(about(b"", row["path"]))
             continue
         known = receipt(root, sha)
-        if known.get("state") not in {None, "PLANNED"}:
+        if known.get("state") not in {None, "PLANNED", "OPEN"}:
             seen.add(known.get("file_id"))
             continue
+        if known.get("state") == "OPEN":  # already read once: no need to spend a read on it
+            why = idle(known, row["mtime"], files, before)
+            if known["file_id"] in seen or why:
+                if known["file_id"] not in seen:
+                    seen.add(known["file_id"])
+                    counts[why] += 1
+                continue
         if reads == MAX_DECISIONS:
             break  # the rest is older and waits
         reads += 1
@@ -149,21 +172,22 @@ def intake(root: Path, remote: Any, shipper: Any, day: str) -> tuple[list[dict],
             named = about(raw, row["path"])
             seen.add(named)
             note(shipper, root, sha, "INVALID", file_id=named)
-        elif found["file_id"] not in seen:
+            continue
+        if not known:
+            note(shipper, root, sha, "OPEN", file_id=found["file_id"], decisao=found["decisao"])
+        if found["file_id"] not in seen:
             seen.add(found["file_id"])
             newest[found["file_id"]] = {**found, "sha": sha, "mtime": row["mtime"]}
     if not newest:
         return [], counts
-    files, rows, before = waiting(remote), [], arrived(root)
+    rows = []
     for file_id, found in newest.items():
         if receipt(root, found["sha"]).get("state") == "PLANNED":
             rows.append(found)  # an interrupted cycle: apply() finishes it
-        elif found["decisao"] == "PERGUNTAR":
-            counts["review_asked"] += 1
-        elif file_id not in files:
-            counts["review_missing"] += 1
-        elif changed(files[file_id], found, before):
-            counts["review_stale"] += 1
+            continue
+        why = idle(found, found["mtime"], files, before)
+        if why:
+            counts[why] += 1
         else:
             rows.append(found)
             if found["decisao"] == "SERVE" and not (

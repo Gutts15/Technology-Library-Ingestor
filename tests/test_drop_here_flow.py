@@ -506,7 +506,25 @@ class ReviewDecisionTests(FlowCase):
         self.drive.write(review_decisions.DECISIONS + "/c.json", b"[" * 15000)
         for day in ("2026-12-28", "2026-12-29"):
             self.assertEqual((self.run_cycle(day)["review_unused"], self.waiting.is_file()), (0, True))
-        self.assertEqual(self.states(), ["INVALID"] * 2)
+        self.assertEqual(self.states(), ["INVALID"] * 2 + ["OPEN"])
+
+    def test_idle_decisions_do_not_use_up_the_read_limit(self) -> None:
+        other = self.waiting.with_name("outro.mp4")
+        other.write_bytes(b"outro conteudo")
+        self.decide_file("c", "PERGUNTAR")
+        self.decide_file("b", "SEM_USO", file_id="id-que-sumiu")
+        self.decide_file("a", "SEM_USO", file_id=self.drive._id(other))
+        with patch.object(review_decisions, "MAX_DECISIONS", 1):
+            done = [self.run_cycle(f"2026-12-{day}")["review_unused"] for day in (28, 29, 30)]
+        self.assertEqual((done, self.waiting.is_file(), other.is_file()), ([0, 0, 1], True, False))
+        r = self.run_cycle("2026-12-31")
+        self.assertEqual((r["review_asked"], r["review_missing"], self.states()), (1, 1, ["DONE", "OPEN", "OPEN"]))
+
+    def test_only_a_confirmed_arrival_binds_the_bytes(self) -> None:
+        row = {"file_id": "x1", "sha256": "a" * 64, "destination": drop_exit.TO_REVIEW, "day": "2026-12-28"}
+        for state, found in (("PLANNED", {}), ("DONE", {"x1": "a" * 64})):
+            self.drive.write(drop_exit.EXITS + "/x.json", json.dumps({**row, "state": state}).encode())
+            self.assertEqual(review_decisions.arrived(self.drive.base), found)
 
     def test_file_changed_since_it_arrived_waits(self) -> None:
         (self.drop / "nota.pdf").write_bytes(b"primeira versao")
@@ -529,7 +547,7 @@ class ReviewDecisionTests(FlowCase):
         self.decide_file("g", [])
         r = self.run_cycle("2026-12-28")
         self.assertEqual((r["review_asked"], r["review_invalid"], r["review_missing"]), (1, 5, 1))
-        self.assertEqual((self.waiting.is_file(), self.trash(), self.states()), (True, [], ["INVALID"] * 5))
+        self.assertEqual((self.waiting.is_file(), self.trash(), self.states()), (True, [], ["INVALID"] * 5 + ["OPEN"] * 2))
 
     def test_newest_decision_wins(self) -> None:
         self.decide_file("a", "SEM_USO")
