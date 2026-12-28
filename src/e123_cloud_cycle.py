@@ -171,14 +171,16 @@ class RcloneRemote:
     def list_texts(self, folder: str, limit: int) -> list[dict[str, Any]]:
         """list_sources for small texts. Drive gives no hash for files made by some
         apps, the reviewer's among them: those are fetched and hashed here. One that
-        did not come whole is "unread": it may be the newest word about something."""
+        did not come whole is "unread": it may be the newest word about something.
+        Two under one name cannot be told apart: they stay without a hash."""
         rows = self.list_sources(folder)
-        bare = [r for r in rows if r["sha256"] is None and 0 <= r["size"] <= limit]
+        names = [r["path"] for r in rows]
+        bare = [r for r in rows if r["sha256"] is None and 0 <= r["size"] <= limit and names.count(r["path"]) == 1]
         if bare:
             with tempfile.TemporaryDirectory(prefix="tl-texts-") as temp:
-                names, there = Path(temp) / "names.txt", Path(temp) / "files"
-                names.write_text("".join(r["path"] + "\n" for r in bare), encoding="utf-8")
-                copied = self._run(["copy", self.base + folder, str(there), "--files-from-raw", str(names),
+                wanted, there = Path(temp) / "names.txt", Path(temp) / "files"
+                wanted.write_text("".join(r["path"] + "\n" for r in bare), encoding="utf-8")
+                copied = self._run(["copy", self.base + folder, str(there), "--files-from-raw", str(wanted),
                                     "--stats", "0"], timeout=300)
                 for row in bare:
                     raw = (there / row["path"]).read_bytes() if (there / row["path"]).is_file() else None

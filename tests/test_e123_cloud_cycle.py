@@ -492,7 +492,9 @@ class ListTextsTests(unittest.TestCase):
         remote = cycle.RcloneRemote("tl:")
         rows = [{"Path": "a.json", "Size": 5, "Hashes": {"sha256": "a" * 64}, "ID": "1", "ModTime": "t"},
                 {"Path": "b.json", "Size": 5, "ID": "2", "ModTime": "t"},
-                {"Path": "huge.json", "Size": 999, "ID": "3", "ModTime": "t"}]
+                {"Path": "huge.json", "Size": 999, "ID": "3", "ModTime": "t"},
+                {"Path": "twin.json", "Size": 5, "ID": "4", "ModTime": "t"},
+                {"Path": "twin.json", "Size": 5, "ID": "5", "ModTime": "u"}]
         asked = []
 
         def run(args, data=None, timeout=120):
@@ -507,7 +509,8 @@ class ListTextsTests(unittest.TestCase):
         remote._run = run
         out = [r["sha256"] or r.get("unread", False) for r in remote.list_texts("folder", 100)]
         self.assertEqual(asked, ["b.json\n"])  # only the small ones without a hash are fetched
-        return out
+        self.assertEqual(out[3:], [False, False])  # two under one name: neither is used
+        return out[:3]
 
     def test_missing_hash_is_made_from_the_bytes(self) -> None:
         self.assertEqual(self.listed(b"12345"), ["a" * 64, hashlib.sha256(b"12345").hexdigest(), False])
