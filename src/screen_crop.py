@@ -122,8 +122,12 @@ def post_crop(screen: Screen) -> Crop | None:
     return None
 
 
-def crop_for(screen: Screen, *, instagram: bool) -> Crop:
-    """What may be sent of this picture. UNSURE means: nothing."""
+def crop_for(screen: Screen, *, instagram: bool, cleared: bool = False) -> Crop:
+    """What may be sent of this picture. UNSURE means: nothing.
+
+    cleared: a person looked at this very file and saw no private strip in it.
+    Its top and bottom bars are still cut.
+    """
     if screen.height < PORTRAIT * WIDTH:
         # Not a phone screen: nothing to cut, unless the name says it should be one.
         return Crop(UNSURE if instagram else OK)
@@ -137,7 +141,7 @@ def crop_for(screen: Screen, *, instagram: bool) -> Crop:
     run = 0
     for y in range(int(screen.height * 0.04), int(screen.height * 0.45)):
         run = run + 1 if screen.flat(y) and app_background(screen.pixel(5, y)) else 0
-        if run == FLAT_ROWS:
+        if run == FLAT_ROWS and not cleared:
             return Crop(UNSURE)
     # Its top bar and bottom bar can show friends and the owner's own photo.
     return Crop(OK, 0.10, 0.915)

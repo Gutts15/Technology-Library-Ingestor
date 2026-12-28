@@ -53,12 +53,12 @@ def screen(picture: Path) -> screen_crop.Screen | None:
     return screen_crop.Screen(got.stdout, len(got.stdout) // size)
 
 
-def cut_private(picture: Path, instagram: bool) -> bool:
+def cut_private(picture: Path, instagram: bool, cleared: bool = False) -> bool:
     """Crop the picture in place. False: not certain, the picture is deleted."""
     if is_blank(picture):
         return True  # one plain colour: nobody in it, and never sent when alone
     seen = screen(picture)
-    crop = screen_crop.crop_for(seen, instagram=instagram) if seen else screen_crop.Crop(
+    crop = screen_crop.crop_for(seen, instagram=instagram, cleared=cleared) if seen else screen_crop.Crop(
         screen_crop.UNSURE if instagram else screen_crop.OK)
     if crop.state == screen_crop.OK and (crop.top, crop.bottom) != (0.0, 1.0):
         done = picture.with_name("cut-" + picture.name)
@@ -76,14 +76,14 @@ def cut_private(picture: Path, instagram: bool) -> bool:
     return True
 
 
-def prepare_image(source: Path, media: Path, instagram: bool) -> dict:
+def prepare_image(source: Path, media: Path, instagram: bool, cleared: bool = False) -> dict:
     target = media / "image.jpg"
     bound = str(IMAGE_BOUND)
     got = ffmpeg("-loglevel", "error", "-i", str(source), "-frames:v", "1", "-vf",
                  f"scale=w='if(gt(iw,ih),min(iw,{bound}),-2)':h='if(gt(iw,ih),-2,min(ih,{bound}))'",
                  "-q:v", "4", str(target))
     if got.returncode == 0 and target.is_file() and target.stat().st_size:
-        if not cut_private(target, instagram):
+        if not cut_private(target, instagram, cleared):
             return {"private_unsure": True}
         return {"pictures": [{"file": target.name, "mime": "image/jpeg", "t": None}],
                 "blank": is_blank(target)}
@@ -113,7 +113,7 @@ def prepare_audio(source: Path, media: Path) -> dict:
     return {"audio": target.name, "audio_failed": False, "silent": silent}
 
 
-def prepare_video(source: Path, out: Path, media: Path, instagram: bool) -> dict:
+def prepare_video(source: Path, out: Path, media: Path, instagram: bool, cleared: bool = False) -> dict:
     info = video_metadata(ffprobe(source))
     duration = info.get("duration_seconds") or 0.0
     wanted = max(MIN_FRAMES, min(MAX_FRAMES, MIN_FRAMES + int(duration // 20)))
@@ -122,7 +122,7 @@ def prepare_video(source: Path, out: Path, media: Path, instagram: bool) -> dict
     for index, frame in enumerate(frames, start=1):
         name = f"frame-{index:02d}.jpg"
         (out / frame["path"]).rename(media / name)
-        if not cut_private(media / name, instagram):
+        if not cut_private(media / name, instagram, cleared):
             continue  # an uncertain frame is never sent
         pictures.append({"file": name, "mime": "image/jpeg", "t": frame["timestamp_seconds"]})
     if instagram and len(pictures) < max(2, (len(frames) + 1) // 2):
@@ -145,14 +145,15 @@ def main() -> int:
     parser.add_argument("source", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--instagram", action="store_true")
+    parser.add_argument("--cleared", action="store_true")
     args = parser.parse_args()
     media = args.out / "media"
     media.mkdir(parents=True, exist_ok=True)
     try:
         if args.kind == "image":
-            result = prepare_image(args.source, media, args.instagram)
+            result = prepare_image(args.source, media, args.instagram, args.cleared)
         elif args.kind == "video":
-            result = prepare_video(args.source, args.out, media, args.instagram)
+            result = prepare_video(args.source, args.out, media, args.instagram, args.cleared)
         else:
             result = {"pictures": [], "blank": True, **prepare_audio(args.source, media)}
             if result["audio"] is None:

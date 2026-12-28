@@ -32,6 +32,7 @@ MAX_INPUT_BYTES = 512 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 MAX_ARTIFACT_FILES = 4096
 MAX_SUMMARY_BYTES = 3072
+CLEARED_MARK = "-cleared"  # before INSTAGRAM_MARK: a person checked this very file
 INSTAGRAM_MARK = "-instagram"  # end of the local name of a screen that came from Instagram
 MAX_PLAIN_TEXT_BYTES = 6000  # must fit one lot item (e1_lote_prepare.MAX_COMPACT_BYTES)
 MAX_READING_SUMMARY_BYTES = 8192
@@ -406,6 +407,8 @@ def extract_group(sources: list[Path], destination: Path, reader: Any, *,
             arguments = [kind, str(source), "--out", str(out)]
             if source.stem.endswith(INSTAGRAM_MARK):
                 arguments.append("--instagram")
+                if source.stem.endswith(CLEARED_MARK + INSTAGRAM_MARK):
+                    arguments.append("--cleared")
             if not _run("media_prepare.py", arguments, out, deadline):
                 raise ExtractionError("decoder_failed")  # tried again before giving up
             try:

@@ -4,6 +4,7 @@ Real decoders (ffmpeg) and real engines; only the two model calls are stand-ins.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -329,6 +330,23 @@ class DropHereFlowTests(unittest.TestCase):
                 self.assertEqual([x["reason"] for x in last["earlier"]], ["REJECT_IRRELEVANT"])
                 self.assertEqual(last["destination"], "TRASH" if second == "CREATE" else "TO_REVIEW")
         self.assertEqual((len(self.notes()), len(self.review())), (1, 1))
+
+    def test_only_a_file_checked_by_a_person_skips_the_strip_doubt(self) -> None:
+        for name, top in (("a_Instagram.png", "0x101010"), ("b_Instagram.png", "0x111111")):
+            ff("-f", "lavfi", "-i", f"color=c={top}:s=1080x2400", "-f", "lavfi", "-i", "testsrc=s=1080x1200",
+               "-filter_complex", "[0][1]overlay=0:1200", "-frames:v", "1", str(self.drop / name))
+        sha = hashlib.sha256((self.drop / "a_Instagram.png").read_bytes()).hexdigest()
+        self.drive.write(cycle.CLEARED, json.dumps({"schema_version": 1, "sha256": [sha]}).encode())
+        r = self.run_cycle("2026-12-28")
+        self.assertEqual((len(self.seen), r["records_created"], self.trash()), (1, 1, ["a_Instagram.png"]))
+        self.assertEqual([p.name[:11] for p in self.review()], ["b_Instagram"])
+        with tempfile.TemporaryDirectory() as temp:  # its top and bottom bars are cut all the same
+            path = Path(temp) / "sent.jpg"
+            path.write_bytes(next(p["data"] for p in self.seen[0][1] if p.get("mime") == "image/jpeg"))
+            size = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of",
+                                   "csv=p=0", str(path)], capture_output=True, text=True, check=True).stdout
+        width, height = map(int, size.strip().split(","))
+        self.assertAlmostEqual(height / width, 2400 * 0.815 / 1080, places=1)
 
     def test_only_the_pipelines_own_fixtures_are_treated_as_tests(self) -> None:
         (self.drop / "STAGE20_SYNTHETIC_20260925_ALFA.txt").write_text("synthetic stage fixture\n")
