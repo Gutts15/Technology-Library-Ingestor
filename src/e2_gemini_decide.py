@@ -685,6 +685,64 @@ def route_part(text: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "_", plain.upper()).strip("_")
 
 
+# They end in S and are no plurals: the name without it is another subject.
+NO_PLURAL = {"WINDOWS", "HTTPS", "LDAPS", "IMAPS", "SMTPS", "FTPS", "MQTTS", "COAPS"}
+
+
+def singular(word: str) -> str:
+    """Without the S of a plural. CANVAS, ANALYSIS, CORPUS and ACCESS have none."""
+    plural = len(word) > 3 and word.isalpha() and word not in NO_PLURAL and re.search("([^AIUS]|^API)S$", word)
+    return word[:-1] if plural else word
+
+
+def folder_words(name: str, form: Any = singular) -> list[str]:
+    """The words of a name in order, without plurals and what is said again right after (AI_AI)."""
+    text, before = " ".join(map(form, name.split("_"))), ""
+    while text != before:  # letters only: 5_5 is a version
+        before, text = text, re.sub(r"\b([A-Z]+(?: [A-Z]+)*) \1\b", r"\1", text)
+    return text.split(" ")
+
+
+def slipped(left: str, right: str) -> bool:
+    """The same word with a letter typed twice, or two neighbours swapped."""
+    if left == right:
+        return True
+    if min(len(left), len(right)) < 5 or not (left + right).isalpha():
+        return False
+    if len(left) != len(right):
+        return re.sub(r"(.)\1+", r"\1", left) == re.sub(r"(.)\1+", r"\1", right)
+    apart = [i for i, (a, b) in enumerate(zip(left, right)) if a != b]
+    return len(apart) == 2 and apart[1] == apart[0] + 1 and left[apart[0]:apart[1] + 1] == right[apart[0]:apart[1] + 1][::-1]
+
+
+def known_folder(name: str, existing: list[str], *, domain: bool = False) -> str:
+    """The existing folder this name almost spells (04_AI_AI_AGENTS -> 04_AI_AGENTS), or the name itself.
+
+    A letter out of place is a slip only in a domain, a broad subject among a few. A category may be
+    any word, such as TRAILS and TRIALS: a folder too many is better than a note in the wrong one.
+    The number of a domain is no part of its name; it only decides between several.
+    """
+    def plain(folder: str) -> str:
+        return re.sub(r"^[0-9]{2}_", "", folder) if domain else folder
+
+    def words(folder: str, form: Any = singular) -> list[str]:
+        return folder_words(plain(folder), form)
+
+    def slip(folder: str) -> bool:  # AGENST is seen only with the S of AGENTS in place
+        return any(len(words(folder, form)) == len(words(name, form))
+                   and all(map(slipped, words(folder, form), words(name, form))) for form in (singular, str))
+
+    if name in existing or len(name) > 100:
+        return name
+    short = {e for e in existing if len(e) <= 100}
+    found = {e for e in short if plain(e) == plain(name)} or {e for e in short if words(e) == words(name)}
+    if domain and not found:
+        found = {e for e in short if slip(e)}
+    if domain and len(found) > 1:
+        found = {e for e in found if e[:3] == name[:3]}
+    return found.pop() if len(found) == 1 else name
+
+
 def fix_route(route: Any, record_type: Any, routes: list[str]) -> Any:
     if not isinstance(route, str):
         return route
@@ -695,11 +753,9 @@ def fix_route(route: Any, record_type: Any, routes: list[str]) -> Any:
         return "SOURCES/" + category
     if len(parts) < 2:
         return route
-    domain, category = parts[:2]
-    if not re.match(r"[0-9]{2}_", domain):  # AI_AGENTS -> the existing 04_AI_AGENTS
-        domain = next((r.split("/")[0] for r in routes
-                       if re.sub(r"^[0-9]{2}_", "", r.split("/")[0]) == domain), domain)
-    return domain + "/" + category
+    known = [r.split("/") for r in routes if r.count("/") == 1 and not r.startswith("SOURCES/")]
+    domain = known_folder(parts[0], [d for d, _ in known], domain=True)
+    return domain + "/" + known_folder(parts[1], [c for d, c in known if d == domain])
 
 
 def finalize_record(item: dict, d: Any, routes: list[str], records: dict[str, dict]) -> Any:
@@ -926,6 +982,7 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
         reanalyse: list[str] = []
         routes, records = library_context(store)
         rehearse = bool(records)
+        folders = list(routes)  # and the ones this lot opens
         if answers is not None:
             answers.open(relative, raw)
         ask = paced_ask if answers is None else answers.ask
@@ -946,7 +1003,7 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
                 # cycle, which finds in `answers` what was already answered).
                 try:
                     reply = ask(question, api_key, deadline)
-                    decision = single_decision(item, reply, routes, records, last=tries == 1)
+                    decision = single_decision(item, reply, folders, records, last=tries == 1)
                     code = ""
                     target = decision["target_record_id"]
                     if target in records and target not in looked[-1:]:
@@ -982,6 +1039,8 @@ def decide(store: DecisionStore, *, responses: Any | None = None,
                 HOLD_CODES[code] = HOLD_CODES.get(code, 0) + 1
                 decision = hold_decision(item)
                 reanalyse.append(item["item_id"])
+            if decision["acao"] == "CREATE":
+                folders.append(decision["route"])
             replies.append(decision)
         if references is not None:
             # The whole lot must be valid before a project folder gets its note.
