@@ -39,6 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import cycle_day
 import drop_exit
 import e1_lote_prepare
 import e1_source_prepare
@@ -540,7 +541,7 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
         raise CycleError("coordinator_must_be_drive_lease")
     if exits not in {"off", "plan", "apply"}:
         raise CycleError("exit_mode_invalid")
-    day = day or datetime.now(timezone.utc).date().isoformat()
+    day = day or cycle_day.today().isoformat()
     root = Path(os.path.abspath(root))
     root.mkdir(parents=True, exist_ok=True)
     if pull:
