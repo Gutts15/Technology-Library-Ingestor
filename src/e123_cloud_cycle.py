@@ -39,6 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import cycle_day
 import drop_exit
 import e1_lote_prepare
 import e1_source_prepare
@@ -540,7 +541,7 @@ def run_cycle(root: Path, remote: Any, coordinator: str, *, day: str | None = No
         raise CycleError("coordinator_must_be_drive_lease")
     if exits not in {"off", "plan", "apply"}:
         raise CycleError("exit_mode_invalid")
-    day = day or datetime.now(timezone.utc).date().isoformat()
+    day = day or cycle_day.today().isoformat()
     root = Path(os.path.abspath(root))
     root.mkdir(parents=True, exist_ok=True)
     if pull:
@@ -677,9 +678,10 @@ def _attention(code: str | None, report: dict[str, Any]) -> dict[str, Any]:
 
 
 def _write_last_run(root: Path | None, remote: RcloneRemote | None, status: str,
-                    code: str | None, report: dict[str, Any]) -> None:
+                    code: str | None, report: dict[str, Any], day: str) -> None:
     try:
         payload = {
+            "day": day,  # the day this run worked on, even when it ends after midnight
             "finished_at_utc": datetime.now(timezone.utc).isoformat(),
             "github_run_id": os.environ.get("GITHUB_RUN_ID"),
             "status": status,
@@ -726,6 +728,7 @@ def main() -> int:
     coordinator = "drive-lease:" + base + LEASE_DIR
     work = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "tl-cycle-mirror"
     report: dict[str, Any] = {}
+    day = cycle_day.today().isoformat()
     remote = None
     remote_error = None
     local_root = None
@@ -742,7 +745,7 @@ def main() -> int:
         if remote_error is not None:
             raise remote_error
         key = os.environ.get("GEMINI_API_KEY") or None
-        report = run_cycle(work, remote, coordinator, api_key=key, report=report,
+        report = run_cycle(work, remote, coordinator, api_key=key, report=report, day=day,
                            reader=gemini_reader(key),
                            exits=os.environ.get("TL_DROP_EXIT") or "plan")
     except UncertainRemote:
@@ -758,11 +761,11 @@ def main() -> int:
                                        "ExitError", "ProjectReferenceError"}
         code = str(exc) if coded else type(exc).__name__
     else:
-        _write_last_run(local_root, remote, "OK", None, report)
+        _write_last_run(local_root, remote, "OK", None, report, day)
         print("e123_cycle status=OK " + " ".join(
             f"{k}={json.dumps(v, sort_keys=True, separators=(',', ':'))}" for k, v in sorted(report.items())))
         return 0
-    _write_last_run(local_root, remote, "BLOCKED", code, report)
+    _write_last_run(local_root, remote, "BLOCKED", code, report, day)
     print("e123_cycle status=BLOCKED code=" + code)
     return 2
 

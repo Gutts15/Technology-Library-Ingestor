@@ -88,7 +88,9 @@ Counts: `frames_videos`, `frames_failed`, `frames_waiting`, `frames_removed`.
 - 09:41 UTC (06:41 Brasília) is the main run. Reserves at 12:41 and 15:41 UTC
   (PR #42) cover runs GitHub delays or that fail.
 - A scheduled run first reads `E123_LAST_RUN.json` and skips the cycle when
-  today's (UTC) run already ended `OK` with no file waiting (`drop_remaining` 0). No signal, an unreadable one or a BLOCKED
+  today's run already ended `OK` with no file waiting (`drop_remaining` 0). The day is
+  the one in Brasília (`src/cycle_day.py`) and is fixed when the run starts, so a run that ends late at
+  night, even after midnight, does not settle the next day. No signal, an unreadable one or a BLOCKED
   one means: run. Manual dispatch always runs.
 - All runs share one concurrency group, so they never overlap.
 

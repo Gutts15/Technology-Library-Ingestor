@@ -56,19 +56,9 @@ jobs:
           # The concurrency group runs these one at a time, so a run that was
           # in progress has written its last-run signal before this one starts.
           # No signal, an unreadable one, a BLOCKED one or files still waiting in
-          # DROP_HERE means: run the cycle.
+          # DROP_HERE means: run the cycle. "Today" is the day in Brasilia.
           raw="$(rclone cat tl:99_INBOX/CURATION/COORDINATOR/E123_LAST_RUN.json --log-level ERROR 2>/dev/null || true)"
-          skip="$(printf '%s' "$raw" | python3 -c '
-          import datetime, json, sys
-          try:
-              d = json.load(sys.stdin)
-              today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-              ok = d.get("status") == "OK" and str(d.get("finished_at_utc", "")).startswith(today)
-              ok = ok and d.get("counts", {}).get("drop_remaining") == 0
-          except Exception:
-              ok = False
-          print("true" if ok else "false")
-          ')"
+          skip="$(printf '%s' "$raw" | python3 "$GITHUB_WORKSPACE/src/cycle_day.py")"
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
           if [ "$skip" = "true" ]; then echo "e123_cycle status=SKIPPED reason=already_ok_today"; fi
 
