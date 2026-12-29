@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from contextlib import redirect_stdout
 from datetime import date, datetime, timezone
@@ -51,13 +54,31 @@ class CycleDayTests(unittest.TestCase):
                 self.assertFalse(cycle_day.ended_ok_today(raw, now))
 
     def test_the_command_answers_the_workflow(self):
-        for raw, answer in ((signal(datetime.now(timezone.utc).isoformat()), "true\n"), ("", "false\n")):
+        for raw, answer in ((signal(), "true\n"), ("", "false\n")):
             with self.subTest(answer=answer), patch("sys.stdin", io.StringIO(raw)), \
+                    patch.object(cycle_day, "today", return_value=date(2026, 12, 28)), \
                     redirect_stdout(io.StringIO()) as out:
                 cycle_day.main()
                 self.assertEqual(out.getvalue(), answer)
+
+    @unittest.skipUnless(os.name == "posix", "runs the step of the workflow in bash")
+    def test_the_step_of_the_workflow_skips_only_a_settled_day(self):
         workflow = (ROOT / ".github/workflows/e123-daily-cycle.yml").read_text(encoding="utf-8")
-        self.assertIn('python3 "$GITHUB_WORKSPACE/src/cycle_day.py"', workflow)
+        step = workflow.split("id: guard", 1)[1].split("run: |\n", 1)[1].split("\n\n", 1)[0]
+        now = datetime.now(timezone.utc).isoformat()
+        for raw, skip in ((signal(now), "true"), (signal("2026-01-01T12:00:00+00:00"), "false"),
+                          (signal(now, "BLOCKED"), "false"), ("", "false")):
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as temp:
+                fake, output = Path(temp) / "rclone", Path(temp) / "output"
+                (Path(temp) / "signal").write_text(raw, encoding="utf-8")
+                fake.write_text(f'#!/bin/sh\ncat "{temp}/signal"\n', encoding="utf-8")
+                fake.chmod(0o755)
+                done = subprocess.run(["bash", "-e", "-c", textwrap.dedent(step)], capture_output=True, text=True, env={
+                    **os.environ, "PATH": temp + os.pathsep + os.environ["PATH"],
+                    "GITHUB_WORKSPACE": str(ROOT), "GITHUB_OUTPUT": str(output)})
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(output.read_text(encoding="utf-8"), f"skip={skip}\n")
+                self.assertEqual("already_ok_today" in done.stdout, skip == "true")
 
     def test_the_cycle_itself_uses_the_same_day(self):
         class Stop(Exception):

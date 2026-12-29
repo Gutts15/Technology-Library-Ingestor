@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -360,7 +360,8 @@ class LastRunTests(unittest.TestCase):
             self.root / PRIOR: b"canonical bytes",
         }
 
-    def run_fixture(self, root, remote, coordinator, *, api_key, report, reader, exits):
+    def run_fixture(self, root, remote, coordinator, *, api_key, report, reader, exits, day):
+        self.day = day
         self.assertEqual(root, self.root)
         self.assertIs(remote, self.remote.return_value)
         self.assertEqual(exits, "plan")  # nothing leaves unless the workflow says so
@@ -396,11 +397,22 @@ class LastRunTests(unittest.TestCase):
         self.attention = payload.pop("attention")
         timestamp = datetime.fromisoformat(payload.pop("finished_at_utc"))
         self.assertEqual(timestamp.utcoffset(), timedelta(0))
+        self.assertEqual(payload.pop("day"), self.day)
         self.assertEqual(payload, {
             "github_run_id": "123456", "status": "OK", "code": None,
             "counts": {"e1_extracted": 2, "e1_held": 1, "e2_decisions": 1},
         })
         self.assert_protected()
+
+    def test_a_run_that_crosses_midnight_settles_only_the_day_it_worked_on(self):
+        self.extra = {"drop_remaining": 0}
+        with patch.object(cycle.cycle_day, "today", return_value=date(2026, 12, 28)):
+            self.assertEqual(cycle.main(), 0)
+        self.assertEqual(self.day, "2026-12-28")
+        raw = json.dumps({**json.loads(self.remote_payload()), "finished_at_utc": "2026-12-29T03:10:00+00:00"})
+        for now, expected in (("2026-12-29T02:59:00+00:00", True), ("2026-12-29T09:41:00+00:00", False)):
+            with self.subTest(now=now):
+                self.assertEqual(cycle.cycle_day.ended_ok_today(raw, datetime.fromisoformat(now)), expected)
 
     def test_ok_signal_carries_library_record_counts(self):
         self.extra = {"records_created": 1, "records_updated": 2, "records_unchanged": 3}
@@ -418,6 +430,7 @@ class LastRunTests(unittest.TestCase):
         self.attention = payload.pop("attention")
         timestamp = datetime.fromisoformat(payload.pop("finished_at_utc"))
         self.assertEqual(timestamp.utcoffset(), timedelta(0))
+        self.assertEqual(payload.pop("day"), self.day)
         self.assertEqual(payload, {
             "github_run_id": None, "status": "BLOCKED", "code": "model_deadline_exceeded",
             "counts": {"e1_extracted": 2, "e1_held": 1},

@@ -22,8 +22,11 @@ def today(now: datetime | None = None) -> date:
 def ended_ok_today(raw: str, now: datetime | None = None) -> bool:
     try:
         last = json.loads(raw)
-        finished = datetime.fromisoformat(last["finished_at_utc"])
-        return (finished.tzinfo is not None and today(finished) == today(now)
+        day = last.get("day")
+        if day is None:  # written before the run told its day
+            finished = datetime.fromisoformat(last["finished_at_utc"])
+            day = finished.tzinfo and today(finished).isoformat()
+        return (day == today(now).isoformat()
                 and last["status"] == "OK" and last["counts"]["drop_remaining"] == 0)
     except Exception:
         return False  # when in doubt, the cycle runs
